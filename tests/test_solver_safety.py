@@ -1,0 +1,146 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
+from db import OxideDB
+from ontology import OntologyCatalog, SourceRecipe, SourceRecipeLine
+from solver import solve_base_reformulation
+from state import MaterialMappings, StudioInventory
+from umf import solve_source_recipe_to_studio
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SolverSafetyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.db = OxideDB.load(ROOT / "data.csv")
+        cls.catalog = OntologyCatalog.load(ROOT / "ontology_catalog.json")
+
+    @staticmethod
+    def source_recipe(*lines) -> SourceRecipe:
+        return SourceRecipe(
+            name="Solver safety test",
+            provider="generic",
+            source="test",
+            lines=[
+                SourceRecipeLine(material, amount, role, "generic", idx)
+                for idx, (material, amount, role) in enumerate(lines)
+            ],
+        )
+
+    def run_solve(self, recipe: SourceRecipe, inventory: StudioInventory, *options):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_dir = Path(tmpdir)
+            recipe_path = state_dir / "source.json"
+            recipe.save(recipe_path)
+            inventory.save(state_dir / "studio_inventory.json")
+            return subprocess.run(
+                [sys.executable, str(ROOT / "umf.py"), "--state-dir", tmpdir,
+                 "recipe", "solve", str(recipe_path), *options],
+                capture_output=True, text=True, check=False,
+            )
+
+    def test_cli_refuses_out_of_tolerance_match(self) -> None:
+        recipe = self.source_recipe(("Custer", 100, "base"))
+        inventory = StudioInventory()
+        inventory.add("Whiting", "Whiting")
+
+        refused = self.run_solve(recipe, inventory)
+        self.assertEqual(refused.returncode, 2)
+        self.assertNotIn("Solved studio recipe", refused.stdout)
+        self.assertIn("out of tolerance", refused.stderr)
+        self.assertRegex(refused.stderr, r"SiO2\s+6\.\d+\s+0\.000000\s+6\.\d+")
+        self.assertIn("source UMF", refused.stderr)
+        self.assertIn("result UMF", refused.stderr)
+
+        accepted = self.run_solve(recipe, inventory, "--tolerance", "1")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("Solved studio recipe", accepted.stdout)
+        self.assertRegex(accepted.stdout, r"SiO2\s+6\.\d+\s+0\.000000\s+6\.\d+")
+
+    def test_cli_compares_base_only_by_default(self) -> None:
+        recipe = self.source_recipe(("Whiting", 100, "base"), ("Custer", 10, "addition"))
+        inventory = StudioInventory()
+        inventory.add("Whiting", "Whiting")
+        inventory.add("Custer", "Custer")
+
+        result = self.run_solve(recipe, inventory, "--tolerance", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Base UMF comparison (additions excluded)", result.stdout)
+        self.assertIn("source UMF", result.stdout)
+        self.assertIn("result UMF", result.stdout)
+        self.assertRegex(result.stdout, r"CaO\s+1\.000000\s+1\.000000\s+0\.000000")
+        self.assertNotIn("SiO2", result.stdout)
+
+    def test_cli_handles_additions_only_and_rejects_invalid_tolerance(self) -> None:
+        recipe = self.source_recipe(("Whiting", 5, "addition"))
+        inventory = StudioInventory()
+        inventory.add("Whiting", "Whiting")
+
+        result = self.run_solve(recipe, inventory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No base ingredients to compare.", result.stdout)
+        for limit in ("nan", "inf", "-0.1"):
+            with self.subTest(limit=limit):
+                result = self.run_solve(recipe, inventory, "--tolerance", limit)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("finite, non-negative", result.stderr)
+
+    def test_solver_minimizes_umf_error_not_flux_scaled_error(self) -> None:
+        solved = solve_base_reformulation(
+            db=self.db,
+            target_base_materials={"Gerstley Borate": 100},
+            fixed_base_materials={},
+            available_materials=["Dolomite", "Wollastonite"],
+            max_materials=1,
+            targets=DEFAULT_TARGETS,
+            fluxes=FLUXES_DEFAULT,
+        )
+        self.assertEqual(set(solved), {"Dolomite"})
+        self.assertAlmostEqual(solved["Dolomite"], 100)
+
+    def test_solver_includes_lithium_in_source_and_candidate_r2o(self) -> None:
+        for source, candidate in (("Lithium Carb", "Soda Ash"), ("Soda Ash", "Lithium Carb")):
+            with self.subTest(source=source):
+                solved = solve_base_reformulation(
+                    db=self.db,
+                    target_base_materials={source: 100},
+                    fixed_base_materials={},
+                    available_materials=["Whiting", candidate],
+                    max_materials=1,
+                    targets=["R2O"],
+                    fluxes=FLUXES_DEFAULT,
+                    baseline_base_materials={"Whiting": 100},
+                )
+                self.assertEqual(set(solved), {candidate})
+                self.assertAlmostEqual(solved[candidate], 100)
+
+    def test_material_can_supply_both_base_and_additions(self) -> None:
+        recipe = self.source_recipe(("Whiting", 100, "base"), ("Whiting", 5, "addition"))
+        inventory = StudioInventory()
+        inventory.add("Whiting", "Whiting")
+
+        result = solve_source_recipe_to_studio(self.db, self.catalog, inventory, MaterialMappings(), recipe, 6)
+        self.assertEqual([(line.role, line.name, line.amount) for line in result.lines],
+                         [("base", "Whiting", 100), ("addition", "Whiting", 5)])
+
+    def test_duplicate_stock_prefers_requested_label_then_dry_sorted_stock(self) -> None:
+        inventory = StudioInventory()
+        inventory.add("Whiting", "Whiting")
+        inventory.add("Silica 325M", "Flint")
+        inventory.add("Silica 200M", "Flint")
+        inventory.add("A Silica Slurry", contributions={"Flint": 0.5})
+        for source, expected in (
+            ("Flint", "Silica 200M"), ("Silica 325M", "Silica 325M"), ("A Silica Slurry", "A Silica Slurry")
+        ):
+            with self.subTest(source=source):
+                recipe = self.source_recipe((source, 50, "base"), ("Whiting", 50, "base"))
+                result = solve_source_recipe_to_studio(self.db, self.catalog, inventory, MaterialMappings(), recipe, 6)
+                flint = next(line for line in result.lines if line.material == "Flint")
+                self.assertEqual(flint.name, expected)
+                self.assertAlmostEqual(flint.amount, 50)
