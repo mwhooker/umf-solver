@@ -532,11 +532,11 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertIn("Ione Kaolin", base_amounts)
 
     def test_source_recipe_materials_can_compute_imported_recipe_umf_inputs(self) -> None:
-        recipe = SourceRecipe.load(ROOT / "recipes" / "md-shino.json")
+        recipe = SourceRecipe.load(ROOT / "recipes" / "redart_test.source.json")
         materials, unresolved = source_recipe_materials(
             db=self.db,
             catalog=self.catalog,
-            mappings=MaterialMappings.load(ROOT / ".umf_state" / "material_mappings.json"),
+            mappings=MaterialMappings(),
             recipe=recipe,
         )
 
