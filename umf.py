@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import math
 import re
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from elastictabstops import Table
 
-from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
+from constants import DEFAULT_TARGETS, FLUXES_DEFAULT, R2O_OXIDES
 from db import OxideDB
 from ingredient_api import IngredientResolver, ResolutionResult
 from importer import import_recipe
-from ontology import OntologyCatalog, SourceRecipe, StudioRecipe, StudioRecipeLine
+from ontology import OntologyCatalog, SourceRecipe, StudioMaterial, StudioRecipe, StudioRecipeLine
 from solver import solve_base_reformulation
 from state import MaterialMappings, StudioInventory
 from utils import die, normalize
@@ -24,8 +25,8 @@ DEFAULT_STATE_DIR = SCRIPT_DIR / ".umf_state"
 DEFAULT_STUDIO_INVENTORY_PATH = DEFAULT_STATE_DIR / "studio_inventory.json"
 DEFAULT_MAPPINGS_PATH = DEFAULT_STATE_DIR / "material_mappings.json"
 DEFAULT_CATALOG_PATH = SCRIPT_DIR / "ontology_catalog.json"
+DEFAULT_SOLVE_TOLERANCE = 0.25
 SEGER_RO = ["MgO", "CaO", "SrO", "BaO", "ZnO"]
-SEGER_R2O = ["Li2O", "Na2O", "K2O"]
 SEGER_R2O3 = ["Al2O3", "B2O3", "Fe2O3"]
 SEGER_RO2 = ["SiO2", "TiO2"]
 UNIT_ALIASES = {
@@ -62,14 +63,10 @@ def choose_unique_studio_material(inventory: StudioInventory, material: str):
 
 def choose_unique_direct_substitute_material(
     catalog: OntologyCatalog,
-    inventory: StudioInventory,
     material: str,
+    solve_stock: Dict[str, StudioMaterial],
 ) -> str | None:
-    stocked = []
-    for substitute_material in catalog.direct_substitutes_for(material):
-        studio_item = choose_unique_studio_material(inventory, substitute_material)
-        if studio_item is not None:
-            stocked.append(substitute_material)
+    stocked = [substitute for substitute in catalog.direct_substitutes_for(material) if substitute in solve_stock]
     if len(stocked) == 1:
         return stocked[0]
     return None
@@ -361,7 +358,7 @@ def umf_table_rows(db: OxideDB, recipe_db_names: Dict[str, float]) -> Tuple[List
 def seger_group_sums(umf: Dict[str, float]) -> Dict[str, float]:
     return {
         "RO": sum(umf.get(oxide, 0.0) for oxide in SEGER_RO),
-        "R2O": sum(umf.get(oxide, 0.0) for oxide in SEGER_R2O),
+        "R2O": sum(umf.get(oxide, 0.0) for oxide in R2O_OXIDES),
         "R2O3": sum(umf.get(oxide, 0.0) for oxide in SEGER_R2O3),
         "RO2": sum(umf.get(oxide, 0.0) for oxide in SEGER_RO2),
     }
@@ -601,9 +598,42 @@ def solve_source_recipe_to_studio(
     recipe: SourceRecipe,
     max_materials: int,
     substitutions: Dict[str, str] | None = None,
+    tolerance: float = DEFAULT_SOLVE_TOLERANCE,
 ) -> StudioRecipe:
+    studio_recipe, _ = solve_with_umf_comparison(
+        db, catalog, inventory, mappings, recipe, max_materials, substitutions, tolerance
+    )
+    return studio_recipe
+
+
+def solve_with_umf_comparison(
+    db: OxideDB,
+    catalog: OntologyCatalog,
+    inventory: StudioInventory,
+    mappings: MaterialMappings,
+    recipe: SourceRecipe,
+    max_materials: int,
+    substitutions: Dict[str, str] | None = None,
+    tolerance: float = DEFAULT_SOLVE_TOLERANCE,
+) -> Tuple[StudioRecipe, str]:
+    if not math.isfinite(tolerance) or tolerance < 0.0:
+        die("Solve tolerance must be a finite, non-negative number.")
+
     resolver = IngredientResolver(db=db, catalog=catalog, inventory=inventory, mappings=mappings)
     substitutions = substitutions or {}
+    preferred_stock = {
+        item.name
+        for line in recipe.lines
+        if line.role == "base" and (item := inventory.find_by_name(line.original_name)) is not None
+    }
+    solve_stock: Dict[str, StudioMaterial] = {}
+    for item in sorted(
+        inventory.items,
+        key=lambda item: (item.name not in preferred_stock, item.contributions.get(item.sole_material()) != 1.0, item.name),
+    ):
+        material = item.sole_material()
+        if material is not None and item.supplies_material(material):
+            solve_stock.setdefault(material, item)
 
     target_base_materials: Dict[str, float] = {}
     baseline_base_materials: Dict[str, float] = {}
@@ -634,10 +664,10 @@ def solve_source_recipe_to_studio(
                 )
                 continue
             if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
-                studio_item = choose_unique_studio_material(inventory, match.matched_material)
+                studio_item = solve_stock.get(match.matched_material)
                 if studio_item is None:
                     unresolved.append(
-                        f"addition '{line.original_name}' resolves to {match.matched_material} but has no unique studio material"
+                        f"addition '{line.original_name}' resolves to {match.matched_material} but is not stocked"
                     )
                     continue
                 addition_lines.append(
@@ -672,15 +702,14 @@ def solve_source_recipe_to_studio(
             material = match.matched_material
             target_base_materials[material] = target_base_materials.get(material, 0.0) + line.amount
             baseline_material = substitutions.get(material, material)
-            if baseline_material == material and choose_unique_studio_material(inventory, material) is None:
-                direct_substitute = choose_unique_direct_substitute_material(catalog, inventory, material)
+            if baseline_material == material and material not in solve_stock:
+                direct_substitute = choose_unique_direct_substitute_material(catalog, material, solve_stock)
                 if direct_substitute is not None:
                     baseline_material = direct_substitute
             baseline_base_materials[baseline_material] = baseline_base_materials.get(baseline_material, 0.0) + line.amount
             if baseline_material != material:
                 required_base_materials.add(baseline_material)
-            studio_item = choose_unique_studio_material(inventory, material)
-            if studio_item is not None and material not in banned_base_materials:
+            if material in solve_stock and material not in banned_base_materials:
                 fixed_base_reasons[material] = fixed_base_reasons.get(material, match.status)
             continue
 
@@ -694,15 +723,11 @@ def solve_source_recipe_to_studio(
         for line in addition_lines
         for material in line.contributions
     }
-    available_materials = sorted(
-        {
-            item.sole_material()
-            for item in inventory.items
-            if item.sole_material() is not None
-            and (item.sole_material() not in addition_materials or item.sole_material() in fixed_base_materials)
-            and item.sole_material() not in banned_base_materials
-        }
+    base_materials = (
+        target_base_materials.keys() | baseline_base_materials.keys()
+        | required_base_materials | fixed_base_materials.keys()
     )
+    available_materials = sorted(solve_stock.keys() - (addition_materials - base_materials) - banned_base_materials)
 
     solved_base = solve_base_reformulation(
         db=db,
@@ -718,9 +743,9 @@ def solve_source_recipe_to_studio(
 
     base_lines: List[StudioRecipeLine] = []
     for material, amount in sorted(solved_base.items()):
-        studio_item = choose_unique_studio_material(inventory, material)
+        studio_item = solve_stock.get(material)
         if studio_item is None:
-            die(f"Resolved material {material} does not have a unique studio material entry.")
+            die(f"Resolved material {material} is not stocked.")
         base_lines.append(
             StudioRecipeLine(
                 name=studio_item.name,
@@ -731,12 +756,42 @@ def solve_source_recipe_to_studio(
             )
         )
 
-    return StudioRecipe(
+    studio_recipe = StudioRecipe(
         name=recipe.name,
         source=recipe.source,
         provider=recipe.provider,
         lines=base_lines + addition_lines,
     )
+    comparison = format_solve_umf_comparison(db, target_base_materials, recipe_materials(studio_recipe), tolerance)
+    return studio_recipe, comparison
+
+
+def format_solve_umf_comparison(
+    db: OxideDB, source: Dict[str, float], result: Dict[str, float], tolerance: float
+) -> str:
+    heading = "Base UMF comparison (additions excluded):"
+    if not source:
+        return f"{heading}\nNo base ingredients to compare."
+
+    source_umf, _ = db.umf_from_moles(db.oxide_moles_from_recipe(source), FLUXES_DEFAULT)
+    result_umf, _ = db.umf_from_moles(db.oxide_moles_from_recipe(result), FLUXES_DEFAULT)
+    source_umf["R2O"] = sum(source_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
+    result_umf["R2O"] = sum(result_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
+
+    rows = [["oxide", "source UMF", "result UMF", "abs. error", "limit"]]
+    outside_tolerance = []
+    for oxide in sorted(source_umf.keys() | result_umf.keys()):
+        source_value = source_umf.get(oxide, 0.0)
+        result_value = result_umf.get(oxide, 0.0)
+        error = abs(source_value - result_value)
+        limit = tolerance * max(1.0, abs(source_value))
+        if error > limit + 1e-9:
+            outside_tolerance.append(oxide)
+        rows.append([oxide, f"{source_value:.6f}", f"{result_value:.6f}", f"{error:.6f}", f"{limit:.6f}"])
+    comparison = f"{heading}\n{Table(rows).to_spaces()}"
+    if outside_tolerance:
+        die(f"Solved base UMF is out of tolerance for {', '.join(outside_tolerance)}.\n{comparison}")
+    return comparison
 
 
 def print_studio_recipe(
@@ -821,7 +876,7 @@ def cmd_recipe_solve(args):
     db, catalog, inventory, mappings = load_context(args)
     recipe = load_source_recipe(args.source_recipe)
     substitutions = parse_substitutions(db, catalog, mappings, args.substitute)
-    studio_recipe = solve_source_recipe_to_studio(
+    studio_recipe, comparison = solve_with_umf_comparison(
         db=db,
         catalog=catalog,
         inventory=inventory,
@@ -829,6 +884,7 @@ def cmd_recipe_solve(args):
         recipe=recipe,
         max_materials=args.max_materials,
         substitutions=substitutions,
+        tolerance=args.tolerance,
     )
     batch_amount, batch_unit = parse_batch_quantity(args.batch)
     scale_target_name, scale_target_amount, scale_target_unit = parse_scale_target(args.scale_on)
@@ -841,6 +897,7 @@ def cmd_recipe_solve(args):
         scale_target_amount=scale_target_amount,
         scale_target_unit=scale_target_unit,
     )
+    print(f"\n{comparison}")
     if args.show_umf:
         print_umf_table(db, studio_recipe)
     return 0
@@ -915,6 +972,10 @@ def build_parser():
     sp2 = sub2.add_parser("solve")
     sp2.add_argument("source_recipe", type=Path)
     sp2.add_argument("--max-materials", type=int, default=6)
+    sp2.add_argument(
+        "--tolerance", type=float, default=DEFAULT_SOLVE_TOLERANCE,
+        help="Base UMF error limit per oxide or R2O: this value times max(1, source UMF) (default: %(default)s).",
+    )
     sp2.add_argument("--show-umf", action="store_true")
     sp2.add_argument("--substitute", action="append", default=None)
     sp2.add_argument("--batch", default=None)

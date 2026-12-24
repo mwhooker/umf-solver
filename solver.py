@@ -7,7 +7,7 @@ try:
 except Exception:
     pywraplp = None
 
-from constants import INTERNAL_SLACK_WEIGHTS
+from constants import INTERNAL_SLACK_WEIGHTS, R2O_OXIDES
 from db import OxideDB
 from utils import die
 
@@ -47,88 +47,93 @@ def solve_base_reformulation(
 
     mats = sorted(allowed_db)
 
-    solver = pywraplp.Solver.CreateSolver("CBC")
-    if solver is None:
-        die("Failed to create CBC solver (ortools install issue).")
-
-    x = {m: solver.NumVar(0.0, solver.infinity(), f"x[{m}]") for m in mats}
-    y = {m: solver.IntVar(0, 1, f"y[{m}]") for m in mats}
-
-    for m in mats:
-        solver.Add(x[m] <= variable_mass_target * y[m])
-        solver.Add(x[m] >= 1e-9 * y[m])
-    solver.Add(sum(y[m] for m in mats) <= int(max_materials))
-    solver.Add(sum(x[m] for m in mats) == variable_mass_target)
-
     required = {material for material in (required_materials or []) if material in mats}
-    for material in required:
-        solver.Add(y[material] == 1)
-
     baseline_source = baseline_base_materials if baseline_base_materials is not None else target_base_materials
     baseline_db = {m: baseline_source.get(m, 0.0) for m in mats}
     core_set = {m for m, v in baseline_db.items() if abs(v) > 1e-9}
-
     coeffs = {m: db.coeffs_moles_per_gram(m) for m in mats}
+    fixed_flux = sum(fixed_moles.get(oxide, 0.0) for oxide in fluxes)
+    # Spread the fixed flux over the variable mass to bound every z, including flux-free materials.
+    flux_per_gram = {
+        m: fixed_flux / variable_mass_target + sum(coeffs[m].get(oxide, 0.0) for oxide in fluxes)
+        for m in mats
+    }
+    min_flux_per_gram = min(flux_per_gram.values())
+    min_flux = max(1e-9, variable_mass_target * min_flux_per_gram)
+    max_flux = variable_mass_target * max(flux_per_gram.values())
+    if max_flux < min_flux:
+        die("No available studio base can supply enough flux to compute UMF.")
 
-    def n_ox(oxide: str):
-        return float(fixed_moles.get(oxide, 0.0)) + sum(coeffs[m].get(oxide, 0.0) * x[m] for m in mats)
+    def build_model(normalized: bool):
+        solver = pywraplp.Solver.CreateSolver("CBC")
+        if solver is None:
+            die("Failed to create CBC solver (ortools install issue).")
+        # Charnes–Cooper: z = x / F, t = 1 / F. The residuals in this model are UMF errors.
+        t = solver.NumVar(1 / max_flux, 1 / min_flux, "t") if normalized else 1.0
+        weights = {m: solver.NumVar(0.0, solver.infinity(), f"weight[{m}]") for m in mats}
+        used = {m: solver.IntVar(0, 1, f"used[{m}]") for m in mats}
+        for m in mats:
+            bound = variable_mass_target
+            if normalized:
+                bound = variable_mass_target / min_flux
+                if flux_per_gram[m] > 0 and min_flux_per_gram >= 0:
+                    bound = min(bound, 1 / flux_per_gram[m])
+            solver.Add(weights[m] <= bound * used[m])
+            if normalized:
+                solver.Add(weights[m] <= variable_mass_target * t)
+                solver.Add(weights[m] >= 1e-9 * (t - (1 - used[m]) / min_flux))
+            else:
+                solver.Add(weights[m] >= 1e-9 * used[m])
+        solver.Add(sum(used.values()) <= int(max_materials))
+        solver.Add(sum(weights.values()) == variable_mass_target * t)
+        for m in required:
+            solver.Add(used[m] == 1)
 
-    F = sum(n_ox(flux) for flux in fluxes)
-    solver.Add(F >= 1e-9)
+        def n_ox(oxide: str):
+            return fixed_moles.get(oxide, 0.0) * t + sum(coeffs[m].get(oxide, 0.0) * weights[m] for m in mats)
 
-    splus, sminus = {}, {}
-    for target in targets:
-        splus[target] = solver.NumVar(0.0, solver.infinity(), f"splus[{target}]")
-        sminus[target] = solver.NumVar(0.0, solver.infinity(), f"sminus[{target}]")
-        if target == "R2O":
-            target_value = float(orig_umf.get("Na2O", 0.0) + orig_umf.get("K2O", 0.0))
-            solver.Add((n_ox("Na2O") + n_ox("K2O")) - target_value * F == splus[target] - sminus[target])
+        flux = sum(n_ox(oxide) for oxide in fluxes)
+        if normalized:
+            solver.Add(flux == 1.0)
         else:
-            target_value = float(orig_umf.get(target, 0.0))
-            solver.Add(n_ox(target) - target_value * F == splus[target] - sminus[target])
+            solver.Add(flux >= min_flux)
 
-    dplus, dminus = {}, {}
-    for m in mats:
-        dplus[m] = solver.NumVar(0.0, solver.infinity(), f"dplus[{m}]")
-        dminus[m] = solver.NumVar(0.0, solver.infinity(), f"dminus[{m}]")
-        baseline = float(baseline_db.get(m, 0.0))
-        solver.Add(x[m] - baseline == dplus[m] - dminus[m])
+        slacks = []
+        for target in targets:
+            oxides = R2O_OXIDES if target == "R2O" else (target,)
+            value = sum(orig_umf.get(oxide, 0.0) for oxide in oxides)
+            residual = sum(n_ox(oxide) for oxide in oxides) - value * (1.0 if normalized else flux)
+            slack = solver.NumVar(0.0, solver.infinity(), f"slack[{target}]")
+            solver.Add(slack >= residual)
+            solver.Add(slack >= -residual)
+            slacks.append(INTERNAL_SLACK_WEIGHTS.get(target, 1.0) * slack)
 
-    new_mats = solver.NumVar(0.0, solver.infinity(), "new_mats")
-    solver.Add(new_mats == sum(y[m] for m in mats if m not in core_set))
+        return solver, weights, sum(slacks), sum(used[m] for m in mats if m not in core_set), flux
 
-    S = solver.NumVar(0.0, solver.infinity(), "S")
-    solver.Add(
-        S == sum(float(INTERNAL_SLACK_WEIGHTS.get(target, 1.0)) * (splus[target] + sminus[target]) for target in targets)
-    )
-
-    obj = solver.Objective()
-    obj.SetCoefficient(S, 1.0)
-    obj.SetMinimization()
-    status = solver.Solve()
-    if status != pywraplp.Solver.OPTIMAL:
+    solver, _, error, new_mats, _ = build_model(normalized=True)
+    solver.Minimize(error)
+    if solver.Solve() != pywraplp.Solver.OPTIMAL:
         die("MILP infeasible or solver error in stage-1 (slack minimization).")
 
-    S_star = S.solution_value()
-    solver.Add(S <= S_star + 1e-7)
-
-    obj = solver.Objective()
-    obj.SetCoefficient(new_mats, 1.0)
-    obj.SetMinimization()
-    status = solver.Solve()
-    if status != pywraplp.Solver.OPTIMAL:
+    error_limit = solver.Objective().Value() + 1e-7
+    solver.Add(error <= error_limit)
+    solver.Minimize(new_mats)
+    if solver.Solve() != pywraplp.Solver.OPTIMAL:
         die("Solver error in stage-2 (min new materials).")
 
-    new_star = new_mats.solution_value()
-    solver.Add(new_mats <= new_star + 1e-9)
-
-    obj = solver.Objective()
+    new_limit = round(solver.Objective().Value())
+    # With the UMF error budget fixed, clear the denominator and minimize deviation in grams.
+    solver, x, scaled_error, new_mats, flux = build_model(normalized=False)
+    solver.Add(scaled_error <= error_limit * flux)
+    solver.Add(new_mats <= new_limit)
+    deviations = []
     for m in mats:
-        obj.SetCoefficient(dplus[m], 1.0)
-        obj.SetCoefficient(dminus[m], 1.0)
-    obj.SetMinimization()
-    status = solver.Solve()
-    if status != pywraplp.Solver.OPTIMAL:
+        deviation = solver.NumVar(0.0, solver.infinity(), f"deviation[{m}]")
+        solver.Add(deviation >= x[m] - baseline_db[m])
+        solver.Add(deviation >= baseline_db[m] - x[m])
+        deviations.append(deviation)
+    solver.Minimize(sum(deviations))
+    if solver.Solve() != pywraplp.Solver.OPTIMAL:
         die("Solver error in stage-3 (min deviation).")
 
     solved = dict(fixed_base_materials)

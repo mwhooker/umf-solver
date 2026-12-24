@@ -99,6 +99,7 @@ Important behavior:
 - additions are preserved on top and are not routinely substituted
 - `render` is strict 1:1 substitution
 - `solve` rebalances the full base recipe instead of only swapping one line
+- `solve` compares source and result base UMF (excluding additions) and refuses results outside tolerance for any oxide or for the R2O group. The default permits 0.25 UMF units of absolute error when the source value is at most 1, and 25% of the source value otherwise. Use `--tolerance` to change that fraction.
 - generic concepts like `Potash Feldspar` still require explicit confirmation before resolution
 
 ## Tests
