@@ -461,6 +461,31 @@ class RealWorldExampleTests(unittest.TestCase):
                 self.assertAlmostEqual(studio_recipe.lines[0].amount, 100.0)
                 self.assertAlmostEqual(recipe_materials(studio_recipe)["Soda Ash"], 18.0)
 
+    def test_solve_prefers_same_named_solution_stock_for_addition(self) -> None:
+        source_recipe = SourceRecipe(
+            name="Soda Ash Addition",
+            provider="generic",
+            source="test",
+            lines=[
+                SourceRecipeLine("Custer", 100.0, "base", "generic", 0),
+                SourceRecipeLine("Soda Ash", 18.0, "addition", "generic", 1),
+            ],
+        )
+        inventory = StudioInventory()
+        inventory.add("Custer", "Custer")
+        inventory.add("Soda Ash", contributions={"Soda Ash": 0.18})
+        inventory.add("Soda Ash Bag", "Soda Ash")
+
+        studio_recipe = solve_source_recipe_to_studio(
+            self.db, self.catalog, inventory, MaterialMappings(), source_recipe, max_materials=2,
+        )
+
+        additions = [line for line in studio_recipe.lines if line.role == "addition"]
+        self.assertEqual(len(additions), 1)
+        self.assertEqual(additions[0].name, "Soda Ash")
+        self.assertAlmostEqual(additions[0].amount, 100.0)
+        self.assertAlmostEqual(recipe_materials(studio_recipe, role="addition")["Soda Ash"], 18.0)
+
     def test_scale_recipe_lines_can_anchor_on_solution_stock_amount(self) -> None:
         source_recipe = SourceRecipe(
             name="Soda ash solution solve",

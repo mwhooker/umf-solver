@@ -661,7 +661,11 @@ def solve_with_umf_comparison(
                 )
                 continue
             if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
-                studio_item = solve_stock.get(match.matched_material)
+                studio_item = None
+                if match.matched_studio_material is not None:
+                    studio_item = inventory.find_by_name(match.matched_studio_material)
+                if studio_item is None:
+                    studio_item = solve_stock.get(match.matched_material)
                 if studio_item is None:
                     unresolved.append(
                         f"addition '{line.original_name}' resolves to {match.matched_material} but is not stocked"
