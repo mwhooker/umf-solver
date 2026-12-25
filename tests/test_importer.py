@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 from importer import import_recipe
@@ -117,6 +119,47 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual([line.role for line in recipe.lines], ["base", "base", "base", "base", "base", "addition"])
         self.assertEqual(recipe.lines[-1].original_name, "Cedar Heights Redart")
         self.assertEqual(recipe.lines[-1].amount, 6.0)
+
+    def test_import_legacy_recipe_csv_normalizes_headers(self) -> None:
+        for header in ("Material,Parts", " mAtErIaL , PaRtS "):
+            with self.subTest(header=header):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    path = Path(tmpdir) / "recipe.csv"
+                    path.write_text(f"{header}\nCuster,100\n\nIron Oxide,2\n", encoding="utf-8")
+                    recipe = import_recipe(str(path))
+
+                self.assertEqual(
+                    [(line.original_name, line.amount, line.role) for line in recipe.lines],
+                    [("Custer", 100.0, "base"), ("Iron Oxide", 2.0, "addition")],
+                )
+
+    def test_import_plain_text_leading_plus_marks_only_that_ingredient_as_addition(self) -> None:
+        for line in ("+2 Red Iron Oxide", "+ 2 Red Iron Oxide", "+2% Red Iron Oxide",
+                     "+ 2g Red Iron Oxide", "+2 grams Red Iron Oxide"):
+            with self.subTest(line=line):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    path = Path(tmpdir) / "untitled.txt"
+                    path.write_text(f"{line}\n100 Custer\n", encoding="utf-8")
+                    recipe = import_recipe(str(path))
+
+                self.assertEqual(recipe.name, "untitled")
+                self.assertEqual(
+                    [(item.original_name, item.amount, item.role) for item in recipe.lines],
+                    [("Red Iron Oxide", 2.0, "addition"), ("Custer", 100.0, "base")],
+                )
+
+    def test_import_plain_text_rejects_malformed_ingredient_lines(self) -> None:
+        for line in ("Custer 1kg", "Custer 1 lb", "1oz Custer", "1 kg Custer",
+                     "Custer 1..2", "+ 1/2 Red Iron Oxide"):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as tmpdir:
+                path = Path(tmpdir) / "invalid.txt"
+                path.write_text(f"100 Silica\n{line}\n", encoding="utf-8")
+                stderr = StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    import_recipe(str(path))
+
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(f"line 2: {line}", stderr.getvalue())
 
     def test_import_plain_text_without_title_uses_file_stem(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

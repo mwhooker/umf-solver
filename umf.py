@@ -16,7 +16,7 @@ from importer import import_recipe
 from ontology import OntologyCatalog, SourceRecipe, StudioMaterial, StudioRecipe, StudioRecipeLine
 from solver import solve_base_reformulation
 from state import MaterialMappings, StudioInventory
-from utils import die, normalize
+from utils import die, norm_key, normalize
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -54,8 +54,11 @@ def load_context(args) -> Tuple[OxideDB, OntologyCatalog, StudioInventory, Mater
     return db, catalog, inventory, mappings
 
 
-def choose_unique_studio_material(inventory: StudioInventory, material: str):
+def choose_unique_studio_material(inventory: StudioInventory, material: str, preferred_name: str | None = None):
     matches = [item for item in inventory.find_by_material(material) if item.sole_material() == normalize(material)]
+    for item in matches:
+        if item.name == preferred_name:
+            return item
     if len(matches) == 1:
         return matches[0]
     return None
@@ -313,7 +316,8 @@ def scale_recipe_lines(
         die("Use either --batch or --scale-on, not both.")
 
     if scale_target_name is not None:
-        target_matches = [line for line in studio_recipe.lines if normalize(line.name) == normalize(scale_target_name)]
+        target_key = norm_key(scale_target_name)
+        target_matches = [line for line in studio_recipe.lines if norm_key(line.name) == target_key]
         if not target_matches:
             die(f"Scale target not found in studio recipe: {scale_target_name}")
         if len(target_matches) > 1:
@@ -421,12 +425,15 @@ def source_recipe_materials(
     catalog: OntologyCatalog,
     mappings: MaterialMappings,
     recipe: SourceRecipe,
+    role: str = "base",
 ) -> Tuple[Dict[str, float], List[str]]:
     resolver = IngredientResolver(db=db, catalog=catalog, inventory=StudioInventory(), mappings=mappings)
     materials: Dict[str, float] = {}
     unresolved: List[str] = []
 
     for line in recipe.lines:
+        if line.role != role:
+            continue
         match = resolver.resolve(line.original_name, provider=recipe.provider)
         if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
             materials[match.matched_material] = materials.get(match.matched_material, 0.0) + line.amount
@@ -445,8 +452,10 @@ def print_source_umf_table(
     materials, unresolved = source_recipe_materials(db, catalog, mappings, recipe)
     if unresolved:
         die("Cannot compute source UMF:\n  - " + "\n  - ".join(unresolved))
+    if not materials:
+        return
     rows, flux_moles = umf_table_rows(db, materials)
-    print("\nSource UMF:")
+    print("\nSource UMF (additions excluded):")
     print_text_table(
         ["oxide", "moles", "umf"],
         [[oxide, f"{moles:.6f}", f"{umf:.6f}"] for oxide, moles, umf in rows] + [["FluxTotal", f"{flux_moles:.6f}", ""]],
@@ -504,7 +513,7 @@ def render_source_recipe_to_studio(
                 )
                 continue
             if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
-                studio_item = choose_unique_studio_material(inventory, match.matched_material)
+                studio_item = choose_unique_studio_material(inventory, match.matched_material, match.matched_studio_material)
                 if studio_item is None:
                     unresolved.append(
                         f"addition '{line.original_name}' resolves to {match.matched_material} but has no unique studio material"
@@ -541,7 +550,7 @@ def render_source_recipe_to_studio(
 
         if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
             material = substitutions.get(match.matched_material, match.matched_material)
-            studio_item = choose_unique_studio_material(inventory, material)
+            studio_item = choose_unique_studio_material(inventory, material, match.matched_studio_material)
             if studio_item is not None:
                 rendered_lines.append(
                     StudioRecipeLine(
@@ -558,23 +567,11 @@ def render_source_recipe_to_studio(
                 )
                 continue
 
-            for substitute_material in catalog.direct_substitutes_for(material):
-                studio_substitute = choose_unique_studio_material(inventory, substitute_material)
-                if studio_substitute is not None:
-                    rendered_lines.append(
-                        StudioRecipeLine(
-                            name=studio_substitute.name,
-                            contributions=studio_substitute.contributions,
-                            amount=studio_material_amount_for(studio_substitute, substitute_material, line.amount),
-                            role="base",
-                            derivation_reason=f"direct_substitution:{material}",
-                        )
-                    )
-                    break
-            else:
-                unresolved.append(
-                    f"base '{line.original_name}' resolves to {material} but has no direct studio material or substitution"
-                )
+            unresolved.append(
+                f"base '{line.original_name}' resolves to {material} but has no unique studio stock; "
+                f"use --substitute '{match.matched_material}=STOCKED_MATERIAL' for an explicit 1:1 substitution "
+                "or use recipe solve to rebalance the base UMF"
+            )
             continue
 
         unresolved.append(f"base '{line.original_name}' requires confirmation before resolution: {match.status}")
