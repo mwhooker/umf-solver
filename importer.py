@@ -20,6 +20,7 @@ _AMOUNT_FIRST = re.compile(rf"^(?P<amount>{_AMOUNT})\s*{_GRAMS_OR_PERCENT}?\s+(?
 _AMOUNT_LAST = re.compile(rf"^(?P<material>.+?)\s+(?P<amount>{_AMOUNT})\s*{_GRAMS_OR_PERCENT}?$", re.IGNORECASE)
 _UNSUPPORTED_UNIT = r"(?:kg|kilograms?|mg|milligrams?|lb|lbs|pounds?|oz|ounces?)"
 _AMOUNT_LIKE = r"[+-]?(?:\d|\.\d)[\d.,/]*"
+_CONE_TITLE = re.compile(r"(?:^|\s)cone\s+\d+(?:\s*[/–-]\s*\d+)?$", re.IGNORECASE)
 
 
 def _looks_like_url(source: str) -> bool:
@@ -116,11 +117,17 @@ def _without_addition_marker(line: str) -> str:
     return line[1:].lstrip() if line.startswith("+") else line
 
 
+def _is_cone_title(line: str) -> bool:
+    return not line.startswith("+") and _CONE_TITLE.search(line) is not None and _AMOUNT_FIRST.fullmatch(line) is None
+
+
 def _parse_name(text: str) -> Optional[str]:
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
+        if _is_cone_title(line):
+            return normalize(line)
         ingredient = _without_addition_marker(line)
         if _AMOUNT_FIRST.fullmatch(ingredient) or _AMOUNT_LAST.fullmatch(ingredient):
             continue
@@ -187,6 +194,8 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
         ingredient = _without_addition_marker(line)
         if re.match(rf"^{_AMOUNT}\s*{_UNSUPPORTED_UNIT}\s+", ingredient, flags=re.IGNORECASE):
             die(f"Unsupported ingredient unit on line {line_number}: {line}")
+        if _is_cone_title(line):
+            continue
         amount_match = _AMOUNT_FIRST.fullmatch(ingredient) or _AMOUNT_LAST.fullmatch(ingredient)
         if amount_match is None:
             if (

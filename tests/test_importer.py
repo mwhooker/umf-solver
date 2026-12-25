@@ -150,7 +150,8 @@ class ImporterTests(unittest.TestCase):
 
     def test_import_plain_text_rejects_malformed_ingredient_lines(self) -> None:
         for line in ("Custer 1kg", "Custer 1 lb", "1oz Custer", "1 kg Custer",
-                     "Custer 1..2", "+ 1/2 Red Iron Oxide"):
+                     "2 lb Silica", "5 oz Whiting", "Custer 1..2",
+                     "+ 1/2 Red Iron Oxide", "+ Blue Celadon - Cone 5/6"):
             with self.subTest(line=line), tempfile.TemporaryDirectory() as tmpdir:
                 path = Path(tmpdir) / "invalid.txt"
                 path.write_text(f"100 Silica\n{line}\n", encoding="utf-8")
@@ -160,6 +161,19 @@ class ImporterTests(unittest.TestCase):
 
                 self.assertEqual(error.exception.code, 2)
                 self.assertIn(f"line 2: {line}", stderr.getvalue())
+
+    def test_import_plain_text_preserves_cone_number_in_title(self) -> None:
+        for title in ("Blue Celadon - Cone 5/6", "Shino - Cone 10", "Celadon Cone 5-6"):
+            with self.subTest(title=title), tempfile.TemporaryDirectory() as tmpdir:
+                path = Path(tmpdir) / "glaze.txt"
+                path.write_text(f"{title}\n60 Custer\nSilica 40\n", encoding="utf-8")
+                recipe = import_recipe(str(path))
+
+                self.assertEqual(recipe.name, title)
+                self.assertEqual(
+                    [(line.original_name, line.amount, line.role) for line in recipe.lines],
+                    [("Custer", 60.0, "base"), ("Silica", 40.0, "base")],
+                )
 
     def test_import_plain_text_without_title_uses_file_stem(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
