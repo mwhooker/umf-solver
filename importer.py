@@ -14,6 +14,13 @@ from utils import die, normalize
 
 
 USER_AGENT = "umf-solver/0.1 (+https://github.com/mwhooker/umf-solver)"
+_AMOUNT = r"[+-]?\d+(?:\.\d+)?"
+_GRAMS_OR_PERCENT = r"(?:%|g|grams?)"
+_AMOUNT_FIRST = re.compile(rf"^(?P<amount>{_AMOUNT})\s*{_GRAMS_OR_PERCENT}?\s+(?P<material>.+)$", re.IGNORECASE)
+_AMOUNT_LAST = re.compile(rf"^(?P<material>.+?)\s+(?P<amount>{_AMOUNT})\s*{_GRAMS_OR_PERCENT}?$", re.IGNORECASE)
+_UNSUPPORTED_UNIT = r"(?:kg|kilograms?|mg|milligrams?|lb|lbs|pounds?|oz|ounces?)"
+_AMOUNT_LIKE = r"[+-]?(?:\d|\.\d)[\d.,/]*"
+_CONE_TITLE = re.compile(r"(?:^|\s)cone\s+\d+(?:\s*[/–-]\s*\d+)?$", re.IGNORECASE)
 
 
 def _looks_like_url(source: str) -> bool:
@@ -59,13 +66,12 @@ def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[SourceRecipe]:
     reader = csv.DictReader(lines)
     if not reader.fieldnames:
         return None
-    fieldnames = {normalize(name).lower() for name in reader.fieldnames if name is not None}
+    fieldnames = [normalize(name).lower() for name in reader.fieldnames]
     if "material" not in fieldnames or "parts" not in fieldnames:
         return None
 
-    header = lines[0]
-    base_lines = [header]
-    addition_lines = [header]
+    base_lines = []
+    addition_lines = []
     in_additions = False
     for line in lines[1:]:
         if not line.strip():
@@ -78,12 +84,10 @@ def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[SourceRecipe]:
 
     source_lines: List[SourceRecipeLine] = []
     for role, role_lines in (("base", base_lines), ("addition", addition_lines)):
-        role_reader = csv.DictReader(role_lines)
+        role_reader = csv.DictReader(role_lines, fieldnames=fieldnames)
         for row in role_reader:
-            if row is None:
-                continue
-            material = normalize(row.get("material"))
-            parts = normalize(row.get("parts"))
+            material = normalize(row.get("material") or "")
+            parts = normalize(row.get("parts") or "")
             if not material or not parts:
                 continue
             if material.lower() == "material" or parts.lower() == "parts":
@@ -109,14 +113,23 @@ def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[SourceRecipe]:
     )
 
 
+def _without_addition_marker(line: str) -> str:
+    return line[1:].lstrip() if line.startswith("+") else line
+
+
+def _is_cone_title(line: str) -> bool:
+    return not line.startswith("+") and _CONE_TITLE.search(line) is not None and _AMOUNT_FIRST.fullmatch(line) is None
+
+
 def _parse_name(text: str) -> Optional[str]:
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        if re.match(r"^[+-]?\d+(?:\.\d+)?\s*(?:%|g|grams?)?\s+\S", line, flags=re.IGNORECASE):
-            continue
-        if re.match(r"^.+?\s+[+-]?\d+(?:\.\d+)?\s*(?:%|g|grams?)?$", line, flags=re.IGNORECASE):
+        if _is_cone_title(line):
+            return normalize(line)
+        ingredient = _without_addition_marker(line)
+        if _AMOUNT_FIRST.fullmatch(ingredient) or _AMOUNT_LAST.fullmatch(ingredient):
             continue
         if line.startswith("# "):
             return normalize(line[2:])
@@ -165,9 +178,9 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
     lines: List[SourceRecipeLine] = []
     role = "base"
 
-    for raw_line in text.splitlines():
+    for line_number, raw_line in enumerate(text.splitlines(), start=1):
         line = normalize(raw_line)
-        if not line:
+        if not line or line.startswith("# "):
             continue
         lower = line.lower()
         if lower in {"material amount", "ingredient amount", "ingredients", "ingredient"}:
@@ -178,22 +191,27 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
         if lower.startswith("total"):
             continue
 
-        amount_match = re.match(r"^([+-]?\d+(?:\.\d+)?)\s*(?:%|g|grams?)?\s+(.+)$", line, flags=re.IGNORECASE)
+        ingredient = _without_addition_marker(line)
+        if re.match(rf"^{_AMOUNT}\s*{_UNSUPPORTED_UNIT}\s+", ingredient, flags=re.IGNORECASE):
+            die(f"Unsupported ingredient unit on line {line_number}: {line}")
+        if _is_cone_title(line):
+            continue
+        amount_match = _AMOUNT_FIRST.fullmatch(ingredient) or _AMOUNT_LAST.fullmatch(ingredient)
         if amount_match is None:
-            amount_match = re.match(
-                r"^(.+?)\s+([+-]?\d+(?:\.\d+)?)\s*(?:%|g|grams?)?$",
-                line,
-                flags=re.IGNORECASE,
-            )
-        if amount_match is None:
+            if (
+                line.startswith("+")
+                or re.match(rf"^{_AMOUNT_LIKE}(?:[a-z%]+)?\s+\S", ingredient, flags=re.IGNORECASE)
+                or re.search(
+                    rf"\s{_AMOUNT_LIKE}(?:[a-z%]+|\s*(?:{_GRAMS_OR_PERCENT}|{_UNSUPPORTED_UNIT}))?$",
+                    ingredient,
+                    flags=re.IGNORECASE,
+                )
+            ):
+                die(f"Invalid ingredient amount or unit on line {line_number}: {line}")
             continue
 
-        if amount_match.re.pattern.startswith("^([+-]?"):
-            amount = float(amount_match.group(1))
-            material = normalize(amount_match.group(2))
-        else:
-            material = normalize(amount_match.group(1))
-            amount = float(amount_match.group(2))
+        amount = float(amount_match.group("amount"))
+        material = normalize(amount_match.group("material"))
 
         if material.lower() in {"amount", "percent"} or amount <= 0:
             continue
@@ -202,7 +220,7 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
             SourceRecipeLine(
                 original_name=material,
                 amount=amount,
-                role=role,
+                role="addition" if line.startswith("+") else role,
                 provider=provider,
                 order=len(lines),
             )
