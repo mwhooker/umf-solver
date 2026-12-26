@@ -133,6 +133,20 @@ class SolverSafetyTests(unittest.TestCase):
         batch = studio.make_batch(recipe, strict=True, swaps={"Soda Ash": "Custer"})
         self.assertEqual(batch.materials(), {"Custer": 20})
 
+    def test_strict_comparison_uses_canonical_source_when_stock_label_shadows_it(self) -> None:
+        studio = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
+        studio.add_material("Custer", material="Mahavir", save=False)
+        recipe = self.source_recipe(("Custer", 100, "base"))
+
+        batch = studio.make_batch(recipe, strict=True)
+
+        self.assertEqual(batch.materials(), {"Mahavir": 100})
+        inspection = studio.inspect(recipe, include_umf=True)
+        source_silica = next(value for oxide, _, value in inspection.source_umf_rows if oxide == "SiO2")
+        silica = next(row for row in batch.umf_comparison.rows if row.oxide == "SiO2")
+        self.assertAlmostEqual(silica.source_umf, source_silica)
+        self.assertNotAlmostEqual(silica.source_umf, silica.result_umf)
+
     def test_cli_handles_additions_only_and_rejects_invalid_tolerance(self) -> None:
         recipe = self.source_recipe(("Whiting", 5, "addition"))
         inventory = StudioInventory()

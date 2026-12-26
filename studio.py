@@ -188,7 +188,7 @@ class Studio:
         recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
         substitutions = self._parse_swaps(swaps)
         if strict:
-            batch, source = _render_strict_batch(self.resolver, recipe, substitutions)
+            batch, source = _render_strict_batch(self.resolver, self._source_resolver(), recipe, substitutions)
         else:
             batch, source = _solve_batch(self.resolver, recipe, max_materials, substitutions)
         result = batch.materials()
@@ -301,6 +301,7 @@ def _source_recipe_materials(
 
 def _render_strict_batch(
     resolver: IngredientResolver,
+    source_resolver: IngredientResolver,
     recipe: Recipe,
     substitutions: Dict[str, str] | None = None,
 ) -> tuple[Batch, dict[str, float]]:
@@ -351,14 +352,18 @@ def _render_strict_batch(
             continue
 
         source_amount = line.amount
+        canonical = source_resolver.resolve(line.original_name, provider=recipe.provider).matched_material
+        if canonical is not None:
+            source_base[canonical] = source_base.get(canonical, 0.0) + line.amount
         if match.status == "exact_studio_material":
             studio_item = inventory.find_by_name(match.matched_studio_material or line.original_name)
             if studio_item is None:
                 unresolved.append(f"base '{line.original_name}' matched a missing studio material")
                 continue
-            if match.matched_material not in substitutions:
+            if canonical is None:
                 for material, fraction in studio_item.contributions.items():
                     source_base[material] = source_base.get(material, 0.0) + line.amount * fraction
+            if match.matched_material not in substitutions:
                 rendered_lines.append(
                     StudioRecipeLine(
                         name=studio_item.name,
@@ -372,7 +377,6 @@ def _render_strict_batch(
             source_amount *= studio_item.contribution_for(match.matched_material)
 
         if match.matched_material is not None:
-            source_base[match.matched_material] = source_base.get(match.matched_material, 0.0) + source_amount
             material = substitutions.get(match.matched_material, match.matched_material)
             studio_item = _choose_unique_studio_material(inventory, material, match.matched_studio_material)
             if studio_item is not None:
