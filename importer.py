@@ -47,12 +47,10 @@ def _read_source_text(source: str) -> Tuple[str, str]:
         return _download_text(source), source
 
     path = Path(source)
-    if not path.exists():
-        raise RecipeImportError(f"Import source not found: {source}")
     try:
         return path.read_text(encoding="utf-8"), str(path)
     except (OSError, ValueError) as exc:
-        raise RecipeImportError(f"Cannot read import source {source}: {exc}") from exc
+        raise RecipeImportError(f"Failed to read {path}: {exc}") from exc
 
 
 def _provider_for_source(label: str) -> str:

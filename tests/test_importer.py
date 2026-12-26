@@ -83,6 +83,17 @@ class ImporterTests(unittest.TestCase):
                 with self.assertRaises(RecipeImportError):
                     Recipe.load(path)
 
+    def test_unreadable_source_raises_import_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "recipe.json"
+            path.write_text("{}", encoding="utf-8")
+            denied = PermissionError("Permission denied")
+            with patch.object(Path, "read_text", side_effect=denied):
+                with self.assertRaises(RecipeImportError) as error:
+                    Recipe.load(path)
+            self.assertEqual(str(error.exception), f"Failed to read {path}: Permission denied")
+            self.assertIs(error.exception.__cause__, denied)
+
     def test_import_digitalfire_preserves_source_lines(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "digitalfire.html"
