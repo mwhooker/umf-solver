@@ -57,26 +57,30 @@ class IngredientResolver:
             )
 
         studio_item = self.inventory.find_by_name(query)
+        material = self._find_exact_material(query)
         if studio_item is not None:
             sole_material = studio_item.sole_material()
-            return ResolutionResult(
-                query=query,
-                provider=provider,
-                matched_concept=self.catalog.concept_for_material(sole_material) if sole_material is not None else None,
-                matched_material=sole_material,
-                matched_studio_material=studio_item.name,
-                status="exact_studio_material",
-                reason="matched studio inventory label",
+            is_same_name_dilution = (
+                material is not None and sole_material == material and studio_item.contribution_for(material) != 1.0
             )
+            if not is_same_name_dilution:
+                return ResolutionResult(
+                    query=query,
+                    provider=provider,
+                    matched_concept=self.catalog.concept_for_material(sole_material) if sole_material is not None else None,
+                    matched_material=sole_material,
+                    matched_studio_material=studio_item.name,
+                    status="exact_studio_material",
+                    reason="matched studio inventory label",
+                )
 
-        material = self._find_exact_material(query)
         if material is not None:
             return ResolutionResult(
                 query=query,
                 provider=provider,
                 matched_concept=self.catalog.concept_for_material(material),
                 matched_material=material,
-                matched_studio_material=None,
+                matched_studio_material=studio_item.name if studio_item is not None else None,
                 status="exact_material",
                 reason="matched canonical material name",
             )
