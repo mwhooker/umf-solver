@@ -36,7 +36,6 @@ def _download_text(url: str) -> str:
             return resp.read().decode(charset, errors="replace")
     except urllib.error.URLError as exc:
         die(f"Failed to fetch {url}: {exc}")
-    raise AssertionError("unreachable")
 
 
 def _read_source_text(source: str) -> Tuple[str, str]:
@@ -133,8 +132,6 @@ def _parse_name(text: str) -> Optional[str]:
             continue
         if line.startswith("# "):
             return normalize(line[2:])
-        if " - " in line and line[:1].isalnum():
-            return normalize(line)
         if line.lower() not in {"added", "additions", "ingredient", "ingredients", "material amount"}:
             return normalize(line)
     return None

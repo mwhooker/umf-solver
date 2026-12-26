@@ -1,5 +1,3 @@
-import json
-import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -7,7 +5,6 @@ from pathlib import Path
 
 from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
 from db import OxideDB
-from importer import import_recipe
 from ontology import OntologyCatalog, SourceRecipe, SourceRecipeLine, StudioRecipe, StudioRecipeLine
 from solver import solve_base_reformulation
 from state import MaterialMappings, StudioInventory
@@ -31,8 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class RealWorldExampleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.db = OxideDB.load(ROOT / "data.csv")
-        cls.catalog = OntologyCatalog.load(ROOT / "ontology_catalog.json")
+        cls.db = OxideDB.load(ROOT / "umf_data" / "data.csv")
+        cls.catalog = OntologyCatalog.load(ROOT / "umf_data" / "ontology_catalog.json")
 
     def test_hamada_rust_umf_reference_still_matches_db(self) -> None:
         recipe = {

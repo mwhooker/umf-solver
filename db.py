@@ -16,7 +16,7 @@ class OxideDB:
     @staticmethod
     def load(db_path: Path) -> "OxideDB":
         if not db_path.exists():
-            die(f"DB not found at {db_path}. Put data.csv next to this script or pass --db.")
+            die(f"DB not found at {db_path}. Expected umf_data/data.csv next to umf.py; or pass --db.")
         df = pd.read_csv(db_path).rename(columns={"Unnamed: 0": "Material"})
         if "Material" not in df.columns:
             die("DB CSV missing 'Unnamed: 0' column (expected Matrix-style format).")

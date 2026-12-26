@@ -20,11 +20,10 @@ from utils import die, norm_key, normalize
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_DB_PATH = SCRIPT_DIR / "data.csv"
+DATA_DIR = SCRIPT_DIR / "umf_data"
+DEFAULT_DB_PATH = DATA_DIR / "data.csv"
 DEFAULT_STATE_DIR = SCRIPT_DIR / ".umf_state"
-DEFAULT_STUDIO_INVENTORY_PATH = DEFAULT_STATE_DIR / "studio_inventory.json"
-DEFAULT_MAPPINGS_PATH = DEFAULT_STATE_DIR / "material_mappings.json"
-DEFAULT_CATALOG_PATH = SCRIPT_DIR / "ontology_catalog.json"
+DEFAULT_CATALOG_PATH = DATA_DIR / "ontology_catalog.json"
 DEFAULT_SOLVE_TOLERANCE = 0.25
 SEGER_RO = ["MgO", "CaO", "SrO", "BaO", "ZnO"]
 SEGER_R2O3 = ["Al2O3", "B2O3", "Fe2O3"]
@@ -695,8 +694,6 @@ def solve_with_umf_comparison(
                 baseline_base_materials[baseline_material] = baseline_base_materials.get(baseline_material, 0.0) + (line.amount * fraction)
                 if baseline_material != material:
                     required_base_materials.add(baseline_material)
-            if any(material in substitutions for material in studio_item.contributions):
-                continue
             continue
 
         if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
@@ -912,13 +909,13 @@ def build_parser():
     p.add_argument("--studio-inventory", type=Path, default=None)
     p.add_argument("--material-mappings", type=Path, default=None)
 
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(required=True)
 
     sp = sub.add_parser("db-check")
     sp.set_defaults(func=cmd_db_check)
 
     sp = sub.add_parser("inventory", help="Manage studio inventory.")
-    sub2 = sp.add_subparsers(dest="inventory_cmd", required=True)
+    sub2 = sp.add_subparsers(required=True)
     sp2 = sub2.add_parser("add")
     sp2.add_argument("studio_name")
     sp2.add_argument("--material")
@@ -934,7 +931,7 @@ def build_parser():
     sp2.set_defaults(func=cmd_inventory_inspect)
 
     sp = sub.add_parser("mapping", help="Manage confirmed source-term material mappings.")
-    sub2 = sp.add_subparsers(dest="mapping_cmd", required=True)
+    sub2 = sp.add_subparsers(required=True)
     sp2 = sub2.add_parser("set")
     sp2.add_argument("source_term")
     sp2.add_argument("material")
@@ -946,7 +943,7 @@ def build_parser():
     sp2.set_defaults(func=cmd_mapping_remove)
 
     sp = sub.add_parser("ingredient", help="Ingredient lookup and resolution helpers.")
-    sub2 = sp.add_subparsers(dest="ingredient_cmd", required=True)
+    sub2 = sp.add_subparsers(required=True)
     sp2 = sub2.add_parser("resolve")
     sp2.add_argument("ingredients", nargs="+")
     sp2.add_argument("--provider", choices=["generic", "digitalfire", "glazy"], default="generic")
@@ -958,7 +955,7 @@ def build_parser():
     sp.set_defaults(func=cmd_import_recipe)
 
     sp = sub.add_parser("recipe", help="Source/studio recipe operations.")
-    sub2 = sp.add_subparsers(dest="recipe_cmd", required=True)
+    sub2 = sp.add_subparsers(required=True)
     sp2 = sub2.add_parser("inspect")
     sp2.add_argument("source_recipe", type=Path)
     sp2.add_argument("--show-umf", action="store_true")

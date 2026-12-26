@@ -21,7 +21,7 @@ uv run umf db-check
 
 ## Studio inventory
 
-Studio inventory entries map your local labels to canonical materials from `data.csv`.
+Studio inventory entries map your local labels to canonical materials from `umf_data/data.csv`.
 
 ```bash
 uv run umf inventory add "Silica 325M" --material Flint
@@ -75,23 +75,31 @@ Note: direct `glazy.org` recipe pages are JavaScript-driven, so the supported Gl
 Recipe commands accept:
 
 - source recipe JSON saved by `import-recipe`
-- plain-text recipe files like `recipes/md-shino.txt`
+- plain-text recipe files
 - legacy recipe CSV files using `material,parts`
+
+The examples below use the committed `recipes/redart_test.source.json`. They need these studio materials, plus the `Soda Ash Solution 18%` entry added [above](#studio-inventory):
+
+```bash
+for material in "Kona F-4 Feldspar" "Neph Sy" EPK OM4 "Red Art"; do
+  uv run umf inventory add "$material" --material "$material"
+done
+```
 
 `render` shows a 1:1 studio recipe using exact matches, material synonyms, confirmed mappings, and explicit direct substitutions:
 
 ```bash
-uv run umf recipe render recipes/md-shino.txt
-uv run umf recipe render recipes/md-shino.txt --batch 1000g
-uv run umf recipe render recipes/md-shino.txt --scale-on "Soda Ash Solution 15%=100g"
+uv run umf recipe render recipes/redart_test.source.json
+uv run umf recipe render recipes/redart_test.source.json --batch 1000g
+uv run umf recipe render recipes/redart_test.source.json --scale-on "Soda Ash Solution 18%=100g"
 ```
 
 `solve` uses your studio inventory as the allowed base materials and UMF-rebalances the whole base recipe:
 
 ```bash
-uv run umf recipe solve recipes/md-shino.txt
-uv run umf recipe solve recipes/md-shino.txt --batch 100oz
-uv run umf recipe solve recipes/md-shino.txt --scale-on "Soda Ash Solution 15%=100g"
+uv run umf recipe solve recipes/redart_test.source.json
+uv run umf recipe solve recipes/redart_test.source.json --batch 100oz
+uv run umf recipe solve recipes/redart_test.source.json --scale-on "Soda Ash Solution 18%=100g"
 ```
 
 Important behavior:
