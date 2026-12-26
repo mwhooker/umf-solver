@@ -247,7 +247,10 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
 
 def import_recipe(source: str) -> Recipe:
     text, label = _read_source_text(source)
+    return _parse_recipe_text(text, label)
 
+
+def _parse_recipe_text(text: str, label: str) -> Recipe:
     digitalfire = _parse_digitalfire_xml(text, label)
     if digitalfire is not None:
         return digitalfire
@@ -266,7 +269,7 @@ def import_recipe(source: str) -> Recipe:
     plain_text = _strip_tags(text) if "<" in text and ">" in text else text
     lines = _parse_plain_text_lines(plain_text, provider)
     if not lines:
-        raise RecipeImportError(f"Could not find recipe ingredients in {source}")
+        raise RecipeImportError(f"Could not find recipe ingredients in {label}")
 
     return Recipe(
         name=_parse_name(plain_text) or Path(label).stem,

@@ -137,6 +137,13 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual([(line.original_name, line.role) for line in loaded.lines],
                          [(line.original_name, line.role) for line in recipe.lines])
 
+    def test_saved_recipe_loads_without_json_suffix(self) -> None:
+        recipe = Recipe.load(ROOT / "recipes" / "redart_test.source.json")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "saved-formula"
+            recipe.save(path)
+            self.assertEqual(Recipe.load(path), recipe)
+
     def test_import_legacy_recipe_csv_preserves_additions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "md-shino.csv"

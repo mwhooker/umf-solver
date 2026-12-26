@@ -42,14 +42,32 @@ class Recipe:
 
     @classmethod
     def load(cls, source: Path | str) -> Recipe:
-        from importer import _looks_like_url, import_recipe
+        from importer import _looks_like_url, _parse_recipe_text, _read_source_text, import_recipe
 
         label = str(source)
-        path = Path(source)
-        if _looks_like_url(label) or path.suffix.lower() != ".json":
+        if _looks_like_url(label):
             return import_recipe(label)
+        path = Path(source)
+        raw, label = _read_source_text(label)
+        if path.suffix.lower() == ".json":
+            try:
+                data = json.loads(raw)
+            except ValueError as exc:
+                raise RecipeImportError(f"Cannot load source recipe from {path}: {exc}") from exc
+            return cls._from_saved_data(data, path)
+        if raw.lstrip().startswith("{"):
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                pass
+            else:
+                if isinstance(data, dict) and {"provider", "lines"} <= data.keys():
+                    return cls._from_saved_data(data, path)
+        return _parse_recipe_text(raw, label)
+
+    @classmethod
+    def _from_saved_data(cls, data: dict, path: Path) -> Recipe:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
             recipe = cls(
                 name=data.get("name"),
                 provider=data["provider"],
@@ -65,8 +83,8 @@ class Recipe:
                     or not math.isfinite(line.amount)
                 ):
                     raise ValueError(f"invalid ingredient: {line}")
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
             raise RecipeImportError(f"Cannot load source recipe from {path}: {exc}") from exc
         if not recipe.lines:
-            raise RecipeImportError(f"Could not find recipe ingredients in {source}")
+            raise RecipeImportError(f"Could not find recipe ingredients in {path}")
         return recipe
