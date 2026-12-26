@@ -224,8 +224,12 @@ def _choose_unique_direct_substitute_material(
     catalog: OntologyCatalog,
     material: str,
     solve_stock: Dict[str, StudioMaterial],
+    banned_materials: set[str],
 ) -> str | None:
-    stocked = [substitute for substitute in catalog.direct_substitutes_for(material) if substitute in solve_stock]
+    stocked = [
+        substitute for substitute in catalog.direct_substitutes_for(material)
+        if substitute in solve_stock and substitute not in banned_materials
+    ]
     if len(stocked) == 1:
         return stocked[0]
     return None
@@ -496,7 +500,7 @@ def _solve_batch(
             target_base_materials[material] = target_base_materials.get(material, 0.0) + line.amount
             baseline_material = substitutions.get(material, material)
             if baseline_material == material and material not in solve_stock:
-                direct_substitute = _choose_unique_direct_substitute_material(catalog, material, solve_stock)
+                direct_substitute = _choose_unique_direct_substitute_material(catalog, material, solve_stock, banned_base_materials)
                 if direct_substitute is not None:
                     baseline_material = direct_substitute
             baseline_base_materials[baseline_material] = baseline_base_materials.get(baseline_material, 0.0) + line.amount

@@ -87,6 +87,17 @@ class SolverSafetyTests(unittest.TestCase):
             with self.subTest(swaps=swaps), self.assertRaises(ResolutionError):
                 studio.make_batch(recipe, swaps=swaps)
 
+    def test_auto_substitution_does_not_require_stock_banned_by_explicit_swap(self) -> None:
+        studio = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
+        studio.add_material("Mahavir", save=False)
+        studio.add_material("Whiting", save=False)
+        recipe = self.source_recipe(("Custer", 50, "base"), ("Mahavir", 50, "base"))
+
+        batch = studio.make_batch(recipe, swaps={"Mahavir": "Whiting"}, tolerance=1)
+
+        self.assertEqual(set(batch.materials()), {"Whiting"})
+        self.assertAlmostEqual(batch.materials()["Whiting"], 100)
+
     def test_cli_compares_base_only_by_default(self) -> None:
         recipe = self.source_recipe(("Whiting", 100, "base"), ("Custer", 10, "addition"))
         inventory = StudioInventory()
