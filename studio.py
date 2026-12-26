@@ -25,6 +25,8 @@ DEFAULT_DB_PATH = DATA_DIR / "data.csv"
 DEFAULT_CATALOG_PATH = DATA_DIR / "ontology_catalog.json"
 DEFAULT_STATE_DIR = SCRIPT_DIR / ".umf_state"
 DEFAULT_SOLVE_TOLERANCE = 0.25
+INVENTORY_FILENAME = "studio_inventory.json"
+MAPPINGS_FILENAME = "material_mappings.json"
 
 
 @dataclass
@@ -62,18 +64,29 @@ class Studio:
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise DatabaseError(f"Cannot load ontology catalog at {catalog_file}: {exc}") from exc
         try:
-            inventory = StudioInventory.load(directory / "studio_inventory.json")
-            mappings = MaterialMappings.load(directory / "material_mappings.json")
+            inventory = StudioInventory.load(directory / INVENTORY_FILENAME)
+            mappings = MaterialMappings.load(directory / MAPPINGS_FILENAME)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise ValidationError(f"Cannot load studio state at {directory}: {exc}") from exc
         return cls(directory, db, catalog, inventory, mappings)
 
-    def save(self) -> None:
+    @property
+    def inventory_path(self) -> Path:
+        return self.state_dir / INVENTORY_FILENAME
+
+    @property
+    def mappings_path(self) -> Path:
+        return self.state_dir / MAPPINGS_FILENAME
+
+    def _save_state(self, state: StudioInventory | MaterialMappings, path: Path) -> None:
         try:
-            self.inventory.save(self.state_dir / "studio_inventory.json")
-            self.mappings.save(self.state_dir / "material_mappings.json")
+            state.save(path)
         except OSError as exc:
-            raise ValidationError(f"Cannot save studio state at {self.state_dir}: {exc}") from exc
+            raise ValidationError(f"Cannot save studio state at {path}: {exc}") from exc
+
+    def save(self) -> None:
+        self._save_state(self.inventory, self.inventory_path)
+        self._save_state(self.mappings, self.mappings_path)
 
     def add_material(
         self, name: str, material: str | None = None, contains: list[str] | None = None,
@@ -89,13 +102,13 @@ class Studio:
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
         if save:
-            self.save()
+            self._save_state(self.inventory, self.inventory_path)
         return item
 
     def remove_material(self, name: str, save: bool = True) -> bool:
         removed = self.inventory.remove(name)
         if removed and save:
-            self.save()
+            self._save_state(self.inventory, self.inventory_path)
         return removed
 
     def set_alias(self, source_term: str, material: str, save: bool = True) -> None:
@@ -106,12 +119,12 @@ class Studio:
             raise DatabaseError(f"Canonical material not found in DB: {canonical}")
         self.mappings.set(source_term, canonical)
         if save:
-            self.save()
+            self._save_state(self.mappings, self.mappings_path)
 
     def remove_alias(self, source_term: str, save: bool = True) -> bool:
         removed = self.mappings.remove(source_term)
         if removed and save:
-            self.save()
+            self._save_state(self.mappings, self.mappings_path)
         return removed
 
     def resolve(self, term: str, provider: str = "generic") -> ResolutionResult:

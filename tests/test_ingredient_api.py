@@ -93,6 +93,23 @@ class IngredientResolverTests(unittest.TestCase):
         self.assertEqual(match.status, "mapped_material")
         self.assertEqual(match.matched_material, "Mahavir")
 
+    def test_stock_and_alias_edits_preserve_each_others_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stock, aliases = Studio.load(tmpdir), Studio.load(tmpdir)
+            stock.add_material("Custer")
+            aliases.set_alias("Potash Feldspar", "Custer")
+            saved = Studio.load(tmpdir)
+            self.assertIsNotNone(saved.inventory.find_by_name("Custer"))
+            self.assertEqual(saved.resolve("Potash Feldspar").matched_material, "Custer")
+
+            stock.add_material("Whiting")
+            self.assertTrue(aliases.remove_alias("Potash Feldspar"))
+            aliases.set_alias("Potash Feldspar", "Mahavir")
+            self.assertTrue(stock.remove_material("Custer"))
+            saved = Studio.load(tmpdir)
+            self.assertEqual([item.name for item in saved.inventory.items], ["Whiting"])
+            self.assertEqual(saved.resolve("Potash Feldspar").matched_material, "Mahavir")
+
     def test_cli_inspect_reports_ambiguity_and_saves_unchanged_recipe(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / "glazy.txt"
