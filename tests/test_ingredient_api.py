@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class IngredientResolverTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.db = OxideDB.load(ROOT / "data.csv")
-        cls.catalog = OntologyCatalog.load(ROOT / "ontology_catalog.json")
+        cls.db = OxideDB.load(ROOT / "umf_data" / "data.csv")
+        cls.catalog = OntologyCatalog.load(ROOT / "umf_data" / "ontology_catalog.json")
 
     def test_exact_studio_material_labels_stay_distinct(self) -> None:
         inventory = StudioInventory()
@@ -78,8 +78,8 @@ class IngredientResolverTests(unittest.TestCase):
             mappings_path.write_text(json.dumps({"items": []}), encoding="utf-8")
 
             args = SimpleNamespace(
-                db=ROOT / "data.csv",
-                catalog=ROOT / "ontology_catalog.json",
+                db=ROOT / "umf_data" / "data.csv",
+                catalog=ROOT / "umf_data" / "ontology_catalog.json",
                 studio_inventory=inventory_path,
                 material_mappings=mappings_path,
             )
@@ -99,8 +99,8 @@ class IngredientResolverTests(unittest.TestCase):
             inventory_path.write_text(json.dumps({"items": []}), encoding="utf-8")
             mappings_path.write_text(json.dumps({"items": []}), encoding="utf-8")
             args = SimpleNamespace(
-                db=ROOT / "data.csv",
-                catalog=ROOT / "ontology_catalog.json",
+                db=ROOT / "umf_data" / "data.csv",
+                catalog=ROOT / "umf_data" / "ontology_catalog.json",
                 studio_inventory=inventory_path,
                 material_mappings=mappings_path,
                 source_term="Potash Feldspar",
@@ -125,8 +125,8 @@ class IngredientResolverTests(unittest.TestCase):
             inventory_path.write_text(json.dumps({"items": []}), encoding="utf-8")
             mappings_path.write_text(json.dumps({"items": []}), encoding="utf-8")
             args = SimpleNamespace(
-                db=ROOT / "data.csv",
-                catalog=ROOT / "ontology_catalog.json",
+                db=ROOT / "umf_data" / "data.csv",
+                catalog=ROOT / "umf_data" / "ontology_catalog.json",
                 studio_inventory=inventory_path,
                 material_mappings=mappings_path,
                 provider="glazy",

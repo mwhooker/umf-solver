@@ -5,16 +5,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from utils import die, norm_key, normalize
+from utils import norm_key, normalize
 
 
 @dataclass
 class IngredientConcept:
-    name: str
-
-
-@dataclass
-class Material:
     name: str
 
 
@@ -99,13 +94,6 @@ class StudioRecipe:
 class MaterialMapping:
     source_term: str
     material: str
-
-
-@dataclass
-class ReformulationPlan:
-    fixed_base_materials: Dict[str, float]
-    reformulated_base_materials: Dict[str, float]
-    addition_materials: Dict[str, float]
 
 
 @dataclass

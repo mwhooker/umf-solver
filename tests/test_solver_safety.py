@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class SolverSafetyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.db = OxideDB.load(ROOT / "data.csv")
-        cls.catalog = OntologyCatalog.load(ROOT / "ontology_catalog.json")
+        cls.db = OxideDB.load(ROOT / "umf_data" / "data.csv")
+        cls.catalog = OntologyCatalog.load(ROOT / "umf_data" / "ontology_catalog.json")
 
     @staticmethod
     def source_recipe(*lines) -> SourceRecipe:

@@ -17,6 +17,7 @@ dependencies = [
 umf = "umf:main"
 
 [tool.setuptools]
+packages = ["umf_data"]
 py-modules = [
     "constants",
     "db",
@@ -28,3 +29,6 @@ py-modules = [
     "umf",
     "utils",
 ]
+
+[tool.setuptools.package-data]
+umf_data = ["data.csv", "ontology_catalog.json"]
