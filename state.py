@@ -31,7 +31,7 @@ class StudioInventory:
         material: str | None = None,
         contributions: Dict[str, float] | None = None,
         notes: str = "",
-    ) -> None:
+    ) -> StudioMaterial:
         studio_name = normalize(studio_name)
         for item in self.items:
             if norm_key(item.name) == norm_key(studio_name):
@@ -49,7 +49,9 @@ class StudioInventory:
         }
         if not normalized_contributions:
             raise ValueError("Studio material must define at least one positive material contribution.")
-        self.items.append(StudioMaterial(name=studio_name, contributions=normalized_contributions, notes=notes))
+        item = StudioMaterial(name=studio_name, contributions=normalized_contributions, notes=notes)
+        self.items.append(item)
+        return item
 
     def remove(self, studio_name: str) -> bool:
         target = norm_key(studio_name)

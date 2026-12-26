@@ -19,13 +19,19 @@ umf = "umf:main"
 [tool.setuptools]
 packages = ["umf_data"]
 py-modules = [
+    "batch",
+    "cli",
     "constants",
     "db",
+    "errors",
+    "formatting",
     "ingredient_api",
     "importer",
     "ontology",
+    "recipe",
     "solver",
     "state",
+    "studio",
     "umf",
     "utils",
 ]

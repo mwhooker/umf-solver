@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import math
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+from batch import Batch, compare_base_umf, parse_batch_quantity, parse_scale_target, umf_table_rows
+from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
+from db import OxideDB
+from errors import DatabaseError, ResolutionError, SolverError, ValidationError
+from formatting import format_umf_comparison
+from ingredient_api import IngredientResolver, ResolutionResult
+from ontology import OntologyCatalog, StudioMaterial, StudioRecipeLine
+from recipe import Recipe, SourceRecipeLine
+from solver import solve_base_reformulation
+from state import MaterialMappings, StudioInventory
+from utils import normalize
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DATA_DIR = SCRIPT_DIR / "umf_data"
+DEFAULT_DB_PATH = DATA_DIR / "data.csv"
+DEFAULT_CATALOG_PATH = DATA_DIR / "ontology_catalog.json"
+DEFAULT_STATE_DIR = SCRIPT_DIR / ".umf_state"
+DEFAULT_SOLVE_TOLERANCE = 0.25
+
+
+@dataclass
+class RecipeInspection:
+    recipe: Recipe
+    resolutions: list[tuple[SourceRecipeLine, ResolutionResult]]
+    source_umf_rows: list[tuple[str, float, float]] | None = None
+    source_flux_moles: float | None = None
+
+
+@dataclass
+class Studio:
+    state_dir: Path
+    db: OxideDB
+    catalog: OntologyCatalog
+    inventory: StudioInventory
+    mappings: MaterialMappings
+    resolver: IngredientResolver = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.resolver = IngredientResolver(self.db, self.catalog, self.inventory, self.mappings)
+
+    @classmethod
+    def load(
+        cls,
+        state_dir: Path | str | None = None,
+        db_path: Path | None = None,
+        catalog_path: Path | None = None,
+    ) -> Studio:
+        directory = Path(state_dir if state_dir is not None else os.environ.get("UMF_STATE_DIR") or DEFAULT_STATE_DIR)
+        db = OxideDB.load(db_path if db_path is not None else DEFAULT_DB_PATH)
+        catalog_file = catalog_path if catalog_path is not None else DEFAULT_CATALOG_PATH
+        try:
+            catalog = OntologyCatalog.load(catalog_file)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise DatabaseError(f"Cannot load ontology catalog at {catalog_file}: {exc}") from exc
+        try:
+            inventory = StudioInventory.load(directory / "studio_inventory.json")
+            mappings = MaterialMappings.load(directory / "material_mappings.json")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ValidationError(f"Cannot load studio state at {directory}: {exc}") from exc
+        return cls(directory, db, catalog, inventory, mappings)
+
+    def save(self) -> None:
+        try:
+            self.inventory.save(self.state_dir / "studio_inventory.json")
+            self.mappings.save(self.state_dir / "material_mappings.json")
+        except OSError as exc:
+            raise ValidationError(f"Cannot save studio state at {self.state_dir}: {exc}") from exc
+
+    def add_material(
+        self, name: str, material: str | None = None, contains: list[str] | None = None,
+        notes: str = "", save: bool = True,
+    ) -> StudioMaterial:
+        if not normalize(name):
+            raise ValidationError("Studio material name cannot be empty.")
+        if material is None and not contains and self.db.has_material(normalize(name)):
+            material = name
+        contributions = _parse_inventory_contributions(self.db, material, contains)
+        try:
+            item = self.inventory.add(name, contributions=contributions, notes=notes)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        if save:
+            self.save()
+        return item
+
+    def remove_material(self, name: str, save: bool = True) -> bool:
+        removed = self.inventory.remove(name)
+        if removed and save:
+            self.save()
+        return removed
+
+    def set_alias(self, source_term: str, material: str, save: bool = True) -> None:
+        if not normalize(source_term):
+            raise ValidationError("Alias source term cannot be empty.")
+        canonical = normalize(material)
+        if not self.db.has_material(canonical):
+            raise DatabaseError(f"Canonical material not found in DB: {canonical}")
+        self.mappings.set(source_term, canonical)
+        if save:
+            self.save()
+
+    def remove_alias(self, source_term: str, save: bool = True) -> bool:
+        removed = self.mappings.remove(source_term)
+        if removed and save:
+            self.save()
+        return removed
+
+    def resolve(self, term: str, provider: str = "generic") -> ResolutionResult:
+        return self.resolver.resolve(term, provider)
+
+    def _source_resolver(self) -> IngredientResolver:
+        return IngredientResolver(self.db, self.catalog, StudioInventory(), self.mappings)
+
+    def inspect(self, recipe_or_source: Recipe | Path | str, *, include_umf: bool = False) -> RecipeInspection:
+        recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
+        inspection = RecipeInspection(recipe, [(line, self.resolve(line.original_name, recipe.provider)) for line in recipe.lines])
+        if include_umf:
+            materials, unresolved = _source_recipe_materials(self._source_resolver(), recipe)
+            if unresolved:
+                raise ResolutionError("Cannot compute source UMF:\n  - " + "\n  - ".join(unresolved))
+            if materials:
+                inspection.source_umf_rows, inspection.source_flux_moles = umf_table_rows(self.db, materials)
+        return inspection
+
+    def _parse_swaps(self, swaps: dict[str, str] | list[str] | None) -> dict[str, str]:
+        if not swaps:
+            return {}
+        resolver = self._source_resolver()
+        parsed: dict[str, str] = {}
+        entries = swaps.items() if isinstance(swaps, dict) else (raw.split("=", 1) for raw in swaps)
+        for entry in entries:
+            if len(entry) != 2:
+                raise ResolutionError(f"Invalid swap '{entry[0]}'. Use FROM=TO.")
+            left_raw, right_raw = entry
+            left = resolver.resolve(left_raw).matched_material
+            right = resolver.resolve(right_raw).matched_material
+            if left is None or not self.db.has_material(left):
+                raise ResolutionError(f"Swap source does not resolve to a canonical material: {left_raw}")
+            if right is None or not self.db.has_material(right):
+                raise ResolutionError(f"Swap target does not resolve to a canonical material: {right_raw}")
+            if left != right:
+                parsed[left] = right
+        return parsed
+
+    def make_batch(
+        self,
+        recipe_or_source: Recipe | Path | str,
+        *,
+        strict: bool = False,
+        swaps: dict[str, str] | list[str] | None = None,
+        weight: str | None = None,
+        anchor: str | None = None,
+        max_materials: int = 6,
+        tolerance: float = DEFAULT_SOLVE_TOLERANCE,
+    ) -> Batch:
+        if weight is not None and anchor is not None:
+            raise ValidationError("Use either --weight or --anchor, not both.")
+        if not math.isfinite(tolerance) or tolerance < 0.0:
+            raise ValidationError("Solve tolerance must be a finite, non-negative number.")
+        weight_amount, weight_unit = parse_batch_quantity(weight)
+        anchor_name, anchor_amount, anchor_unit = parse_scale_target(anchor)
+        recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
+        substitutions = self._parse_swaps(swaps)
+        if strict:
+            batch, source = _render_strict_batch(self.resolver, recipe, substitutions)
+        else:
+            batch, source = _solve_batch(self.resolver, recipe, max_materials, substitutions)
+        result = batch.materials()
+        # Strict rendering can weigh recipes with no computable UMF.
+        if not strict or not source or (self._has_flux(source) and self._has_flux(result)):
+            comparison = compare_base_umf(self.db, source, result, tolerance)
+            batch.umf_comparison = comparison
+            outside = comparison.outside_tolerance
+            if outside and not strict:
+                table = format_umf_comparison(comparison)
+                raise SolverError(
+                    f"Solved base UMF is out of tolerance for {', '.join(outside)}.\n{table}",
+                    outside_tolerance=outside, comparison=table,
+                )
+        batch.weight_amount, batch.weight_unit = weight_amount, weight_unit
+        batch.anchor_name, batch.anchor_amount, batch.anchor_unit = anchor_name, anchor_amount, anchor_unit
+        if weight is not None or anchor is not None:
+            batch.scaled_lines()
+        return batch
+
+    def _has_flux(self, materials: dict[str, float]) -> bool:
+        moles = self.db.oxide_moles_from_recipe(materials)
+        return sum(moles.get(oxide, 0.0) for oxide in FLUXES_DEFAULT) > 0.0
+
+
+def _choose_unique_studio_material(inventory: StudioInventory, material: str, preferred_name: str | None = None) -> StudioMaterial | None:
+    matches = [item for item in inventory.find_by_material(material) if item.sole_material() == normalize(material)]
+    for item in matches:
+        if item.name == preferred_name:
+            return item
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _choose_unique_direct_substitute_material(
+    catalog: OntologyCatalog,
+    material: str,
+    solve_stock: Dict[str, StudioMaterial],
+) -> str | None:
+    stocked = [substitute for substitute in catalog.direct_substitutes_for(material) if substitute in solve_stock]
+    if len(stocked) == 1:
+        return stocked[0]
+    return None
+
+
+def _parse_inventory_contributions(
+    db: OxideDB,
+    material: str | None,
+    contains: List[str] | None,
+) -> Dict[str, float]:
+    if material is not None and contains:
+        raise ValidationError("Use either material or contains, not both.")
+    if material is not None:
+        canonical = normalize(material)
+        if not db.has_material(canonical):
+            raise DatabaseError(f"Canonical material not found in DB: {canonical}")
+        return {canonical: 1.0}
+    if not contains:
+        raise ValidationError("Inventory items need material or at least one contains MATERIAL=FRACTION entry.")
+
+    contributions: Dict[str, float] = {}
+    for raw in contains:
+        if "=" not in raw:
+            raise ValidationError(f"Invalid contribution '{raw}'. Use MATERIAL=FRACTION.")
+        material_name, fraction_text = raw.split("=", 1)
+        canonical = normalize(material_name)
+        if not db.has_material(canonical):
+            raise DatabaseError(f"Canonical material not found in DB: {canonical}")
+        try:
+            fraction = float(fraction_text)
+        except ValueError as exc:
+            raise ValidationError(f"Invalid fraction in contribution '{raw}'.") from exc
+        if not math.isfinite(fraction) or fraction <= 0.0:
+            raise ValidationError(f"Contribution fraction must be greater than zero: {raw}")
+        contributions[canonical] = contributions.get(canonical, 0.0) + fraction
+
+    if sum(contributions.values()) > 1.0 + 1e-9:
+        raise ValidationError("Studio material contributions cannot sum to more than 1.0.")
+    return contributions
+
+
+def _studio_material_amount_for(item: StudioMaterial, material: str, target_amount: float) -> float:
+    fraction = item.contribution_for(material)
+    if fraction <= 0.0:
+        raise ResolutionError(f"Studio material {item.name} does not supply canonical material {material}.")
+    return target_amount / fraction
+
+
+def _source_recipe_materials(
+    resolver: IngredientResolver,
+    recipe: Recipe,
+) -> Tuple[Dict[str, float], List[str]]:
+    materials: Dict[str, float] = {}
+    unresolved: List[str] = []
+
+    for line in recipe.base_lines:
+        match = resolver.resolve(line.original_name, provider=recipe.provider)
+        if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
+            materials[match.matched_material] = materials.get(match.matched_material, 0.0) + line.amount
+            continue
+        unresolved.append(f"[{line.role}] {line.original_name}: {match.status}")
+
+    return materials, unresolved
+
+
+def _render_strict_batch(
+    resolver: IngredientResolver,
+    recipe: Recipe,
+    substitutions: Dict[str, str] | None = None,
+) -> tuple[Batch, dict[str, float]]:
+    inventory = resolver.inventory
+    substitutions = substitutions or {}
+
+    rendered_lines: List[StudioRecipeLine] = []
+    unresolved: List[str] = []
+    source_base: dict[str, float] = {}
+
+    for line in recipe.lines:
+        match = resolver.resolve(line.original_name, provider=recipe.provider)
+
+        if line.role == "addition":
+            if match.status == "exact_studio_material":
+                studio_item = inventory.find_by_name(match.matched_studio_material or line.original_name)
+                if studio_item is None:
+                    unresolved.append(f"addition '{line.original_name}' matched a missing studio material")
+                    continue
+                rendered_lines.append(
+                    StudioRecipeLine(
+                        name=match.matched_studio_material or line.original_name,
+                        contributions=studio_item.contributions,
+                        amount=line.amount,
+                        role="addition",
+                        derivation_reason=match.status,
+                    )
+                )
+                continue
+            if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
+                studio_item = _choose_unique_studio_material(inventory, match.matched_material, match.matched_studio_material)
+                if studio_item is None:
+                    unresolved.append(
+                        f"addition '{line.original_name}' resolves to {match.matched_material} but has no unique studio material"
+                    )
+                    continue
+                rendered_lines.append(
+                    StudioRecipeLine(
+                        name=studio_item.name,
+                        contributions=studio_item.contributions,
+                        amount=_studio_material_amount_for(studio_item, match.matched_material, line.amount),
+                        role="addition",
+                        derivation_reason=match.status,
+                    )
+                )
+                continue
+            unresolved.append(f"addition '{line.original_name}' is not directly resolvable: {match.status}")
+            continue
+
+        source_amount = line.amount
+        if match.status == "exact_studio_material":
+            studio_item = inventory.find_by_name(match.matched_studio_material or line.original_name)
+            if studio_item is None:
+                unresolved.append(f"base '{line.original_name}' matched a missing studio material")
+                continue
+            if match.matched_material not in substitutions:
+                for material, fraction in studio_item.contributions.items():
+                    source_base[material] = source_base.get(material, 0.0) + line.amount * fraction
+                rendered_lines.append(
+                    StudioRecipeLine(
+                        name=studio_item.name,
+                        contributions=studio_item.contributions,
+                        amount=line.amount,
+                        role="base",
+                        derivation_reason=match.status,
+                    )
+                )
+                continue
+            source_amount *= studio_item.contribution_for(match.matched_material)
+
+        if match.matched_material is not None:
+            source_base[match.matched_material] = source_base.get(match.matched_material, 0.0) + source_amount
+            material = substitutions.get(match.matched_material, match.matched_material)
+            studio_item = _choose_unique_studio_material(inventory, material, match.matched_studio_material)
+            if studio_item is not None:
+                rendered_lines.append(
+                    StudioRecipeLine(
+                        name=studio_item.name,
+                        contributions=studio_item.contributions,
+                        amount=_studio_material_amount_for(studio_item, material, source_amount),
+                        role="base",
+                        derivation_reason=(
+                            f"forced_substitution:{match.matched_material}"
+                            if material != match.matched_material
+                            else match.status
+                        ),
+                    )
+                )
+                continue
+
+            unresolved.append(
+                f"base '{line.original_name}' resolves to {material} but has no unique studio stock; "
+                f"use --swap '{match.matched_material}=STOCKED_MATERIAL' for an explicit 1:1 substitution "
+                "or use batch without --strict to rebalance the base UMF"
+            )
+            continue
+
+        unresolved.append(f"base '{line.original_name}' requires confirmation before resolution: {match.status}")
+
+    if unresolved:
+        raise ResolutionError("Cannot resolve source recipe:\n  - " + "\n  - ".join(unresolved))
+
+    return Batch(
+        name=recipe.name,
+        source=recipe.source,
+        provider=recipe.provider,
+        lines=rendered_lines,
+        mode="strict",
+    ), source_base
+
+
+def _solve_batch(
+    resolver: IngredientResolver,
+    recipe: Recipe,
+    max_materials: int,
+    substitutions: Dict[str, str] | None = None,
+) -> tuple[Batch, dict[str, float]]:
+    db, catalog, inventory = resolver.db, resolver.catalog, resolver.inventory
+    substitutions = substitutions or {}
+    preferred_stock = {
+        item.name
+        for line in recipe.lines
+        if line.role == "base" and (item := inventory.find_by_name(line.original_name)) is not None
+    }
+    solve_stock: Dict[str, StudioMaterial] = {}
+    for item in sorted(
+        inventory.items,
+        key=lambda item: (item.name not in preferred_stock, item.contributions.get(item.sole_material()) != 1.0, item.name),
+    ):
+        material = item.sole_material()
+        if material is not None and item.supplies_material(material):
+            solve_stock.setdefault(material, item)
+
+    target_base_materials: Dict[str, float] = {}
+    baseline_base_materials: Dict[str, float] = {}
+    fixed_base_materials: Dict[str, float] = {}
+    fixed_base_reasons: Dict[str, str] = {}
+    addition_lines: List[StudioRecipeLine] = []
+    unresolved: List[str] = []
+    banned_base_materials = set(substitutions.keys())
+    required_base_materials: set[str] = set()
+
+    for line in recipe.lines:
+        match = resolver.resolve(line.original_name, provider=recipe.provider)
+
+        if line.role == "addition":
+            if match.status == "exact_studio_material":
+                studio_item = inventory.find_by_name(match.matched_studio_material or line.original_name)
+                if studio_item is None:
+                    unresolved.append(f"addition '{line.original_name}' matched a missing studio material")
+                    continue
+                addition_lines.append(
+                    StudioRecipeLine(
+                        name=match.matched_studio_material or line.original_name,
+                        contributions=studio_item.contributions,
+                        amount=line.amount,
+                        role="addition",
+                        derivation_reason=match.status,
+                    )
+                )
+                continue
+            if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
+                studio_item = None
+                if match.matched_studio_material is not None:
+                    studio_item = inventory.find_by_name(match.matched_studio_material)
+                if studio_item is None:
+                    studio_item = solve_stock.get(match.matched_material)
+                if studio_item is None:
+                    unresolved.append(
+                        f"addition '{line.original_name}' resolves to {match.matched_material} but is not stocked"
+                    )
+                    continue
+                addition_lines.append(
+                    StudioRecipeLine(
+                        name=studio_item.name,
+                        contributions=studio_item.contributions,
+                        amount=_studio_material_amount_for(studio_item, match.matched_material, line.amount),
+                        role="addition",
+                        derivation_reason=match.status,
+                    )
+                )
+                continue
+            unresolved.append(f"addition '{line.original_name}' is not directly resolvable: {match.status}")
+            continue
+
+        if match.status == "exact_studio_material":
+            studio_item = inventory.find_by_name(match.matched_studio_material or line.original_name)
+            if studio_item is None:
+                unresolved.append(f"base '{line.original_name}' matched a missing studio material")
+                continue
+            for material, fraction in studio_item.contributions.items():
+                target_base_materials[material] = target_base_materials.get(material, 0.0) + (line.amount * fraction)
+                baseline_material = substitutions.get(material, material)
+                baseline_base_materials[baseline_material] = baseline_base_materials.get(baseline_material, 0.0) + (line.amount * fraction)
+                if baseline_material != material:
+                    required_base_materials.add(baseline_material)
+            continue
+
+        if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
+            material = match.matched_material
+            target_base_materials[material] = target_base_materials.get(material, 0.0) + line.amount
+            baseline_material = substitutions.get(material, material)
+            if baseline_material == material and material not in solve_stock:
+                direct_substitute = _choose_unique_direct_substitute_material(catalog, material, solve_stock)
+                if direct_substitute is not None:
+                    baseline_material = direct_substitute
+            baseline_base_materials[baseline_material] = baseline_base_materials.get(baseline_material, 0.0) + line.amount
+            if baseline_material != material:
+                required_base_materials.add(baseline_material)
+            if material in solve_stock and material not in banned_base_materials:
+                fixed_base_reasons[material] = fixed_base_reasons.get(material, match.status)
+            continue
+
+        unresolved.append(f"base '{line.original_name}' requires confirmation before resolution: {match.status}")
+
+    if unresolved:
+        raise ResolutionError("Cannot resolve source recipe:\n  - " + "\n  - ".join(unresolved))
+
+    addition_materials = {
+        material
+        for line in addition_lines
+        for material in line.contributions
+    }
+    base_materials = (
+        target_base_materials.keys() | baseline_base_materials.keys()
+        | required_base_materials | fixed_base_materials.keys()
+    )
+    available_materials = sorted(solve_stock.keys() - (addition_materials - base_materials) - banned_base_materials)
+
+    unavailable = required_base_materials.difference(available_materials)
+    if unavailable:
+        raise ResolutionError(f"Swap targets are not available as studio base stock: {', '.join(sorted(unavailable))}")
+
+    solved_base = solve_base_reformulation(
+        db=db,
+        target_base_materials=target_base_materials,
+        fixed_base_materials=fixed_base_materials,
+        available_materials=available_materials,
+        max_materials=max_materials,
+        targets=DEFAULT_TARGETS,
+        fluxes=FLUXES_DEFAULT,
+        baseline_base_materials=baseline_base_materials,
+        required_materials=sorted(required_base_materials),
+    )
+
+    base_lines: List[StudioRecipeLine] = []
+    for material, amount in sorted(solved_base.items()):
+        studio_item = solve_stock.get(material)
+        if studio_item is None:
+            raise ResolutionError(f"Resolved material {material} is not stocked.")
+        base_lines.append(
+            StudioRecipeLine(
+                name=studio_item.name,
+                contributions=studio_item.contributions,
+                amount=_studio_material_amount_for(studio_item, material, amount),
+                role="base",
+                derivation_reason=fixed_base_reasons.get(material, "umf_reformulation"),
+            )
+        )
+
+    return Batch(
+        name=recipe.name,
+        source=recipe.source,
+        provider=recipe.provider,
+        lines=base_lines + addition_lines,
+        mode="solve",
+    ), target_base_materials

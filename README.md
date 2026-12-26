@@ -1,118 +1,72 @@
 # umf-solver
 
-`umf-solver` imports glaze recipes from outside sources, preserves them as source recipes, and turns them into studio recipes using your local inventory plus UMF-driven reformulation when needed.
-
-The project uses `uv` for environment management.
-
-## Quick start
+Import glaze recipes, inspect their source chemistry, and turn them into weighable batches using your studio's materials.
 
 ```bash
 uv sync
-uv run umf db-check
+uv run umf studio check
 ```
 
-## Core model
+## Studio: stock your shelf
 
-- `SourceRecipe` is the first-class imported object.
-- `StudioRecipe` is derived at run time from the source recipe.
-- Generic concepts like `Potash Feldspar` stay distinct from canonical materials like `Custer` or `Mahavir`.
-- Studio inventory entries like `Silica 325M` and `Silica 200M` stay distinct even if they map to the same canonical material.
-- Additions/colorants are preserved separately from the 100-part base recipe.
-
-## Studio inventory
-
-Studio inventory entries map your local labels to canonical materials from `umf_data/data.csv`.
+Studio inventory and aliases are stored in `studio_inventory.json` and `material_mappings.json` under the state directory. Use `umf --studio DIR …` to select it per command, or set `UMF_STATE_DIR`. If neither is set, the default is `.umf_state` next to the installed module.
 
 ```bash
-uv run umf inventory add "Silica 325M" --material Flint
-uv run umf inventory add "Mahavir Feldspar" --material Mahavir
-uv run umf inventory add "Soda Ash Solution 18%" --contains "Soda Ash=0.18"
-uv run umf inventory inspect
+export UMF_STATE_DIR="$HOME/.umf_state"
+uv run umf studio add Custer
+uv run umf studio add "Silica 325M" --material Flint --notes "fine mesh"
+uv run umf studio add "Soda Ash Solution 18%" --contains "Soda Ash=0.18"
+uv run umf studio add "Clay Blend" --contains "EPK=0.6" "OM4=0.4"
+uv run umf studio alias "Potash Feldspar" Custer
+uv run umf studio alias
+uv run umf studio list
+uv run umf studio remove "Clay Blend"
+uv run umf studio alias --remove "Potash Feldspar"
 ```
 
-## Confirmed mappings
+Use a canonical DB name to add it directly, or give your stock its own label. A solution or blend lists its active material fractions; any remainder (such as water) contributes weight but not modeled oxides. Generic concepts such as `Potash Feldspar` stay ambiguous until you confirm a material with an alias.
 
-Generic imported terms do not silently collapse to a specific material. If you want a source term to resolve to one material in your studio, confirm it explicitly:
+## Inspect: understand a source recipe
 
 ```bash
-uv run umf mapping set "Potash Feldspar" Mahavir
-uv run umf mapping list
+uv run umf inspect https://digitalfire.com/recipe/g1214m
+uv run umf inspect glaze.txt --umf --save recipes/glaze.source.json
 ```
 
-## Ingredient resolution
+Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, saved source JSON, plain text (including Glazy exports), and legacy `material,parts` CSV. Direct Glazy pages are JavaScript-driven; export or copy their ingredient text first.
 
-Inspect how imported terms resolve against concepts, canonical materials, studio inventory, and confirmed mappings:
+## Batch: make a weighable recipe
 
 ```bash
-uv run umf ingredient resolve --provider glazy "Potash Feldspar" "Silica" "Red Iron Oxide"
+uv run umf batch recipes/glaze.source.json --weight 1000g --umf
+uv run umf batch glaze.txt --strict --anchor "Soda Ash Solution 18%=100g"
+uv run umf batch glaze.txt --swap "Kona F-4 Feldspar=Minspar" --max-materials 6 --tolerance 0.25
 ```
 
-## Importing recipes
+By default, batch uses stocked materials to rebalance the entire base and compares source and result UMF. It refuses results outside tolerance for any oxide or the R2O group. The default allows absolute error of 0.25 UMF units when the source value is at most 1, and 25% of the source value otherwise. `--strict` uses 1:1 material matching instead of rebalancing; `--swap` explicitly replaces a base material. Additions remain separate and are not substituted.
 
-You can import:
+`--weight` scales the entire weighable result, including additions and liquid in stock solutions. `--anchor` instead fixes one studio stock line by name to a given weight. Quantities accept g, kg, oz, and lb. With neither option, amounts are shown in parts. `--umf` adds detailed result chemistry and flux ratios and, in strict mode, shows the comparison when available.
 
-- a Digitalfire recipe URL
-- a local text or export file
+## Python API
 
-```bash
-uv run umf import-recipe https://digitalfire.com/recipe/g1214m
-uv run umf import-recipe /path/to/glazy-export.txt --save-recipe recipes/g1214m.source.json
+```python
+from umf import Batch, Recipe, Studio, UmfError
+
+studio = Studio.load("my-studio")
+recipe = Recipe.load("glaze.txt")
+try:
+    print(studio.resolve("Potash Feldspar", provider=recipe.provider))
+    inspection = studio.inspect(recipe, include_umf=True)
+    batch: Batch = studio.make_batch(recipe, weight="1000g")
+    for line, amount in batch.scaled_lines():
+        print(line.role, line.name, amount, batch.weight_unit)
+except UmfError as exc:
+    print(exc)
 ```
 
-`import-recipe` preserves:
-
-- original ingredient names
-- line order
-- base vs addition roles
-- provider/source metadata
-
-It prints a separate resolution analysis, but it does not mutate inventory or mappings.
-
-Note: direct `glazy.org` recipe pages are JavaScript-driven, so the supported Glazy path is still importing saved/exported recipe text.
-
-## Rendering and solving recipes
-
-Recipe commands accept:
-
-- source recipe JSON saved by `import-recipe`
-- plain-text recipe files
-- legacy recipe CSV files using `material,parts`
-
-The examples below use the committed `recipes/redart_test.source.json`. They need these studio materials, plus the `Soda Ash Solution 18%` entry added [above](#studio-inventory):
-
-```bash
-for material in "Kona F-4 Feldspar" "Neph Sy" EPK OM4 "Red Art"; do
-  uv run umf inventory add "$material" --material "$material"
-done
-```
-
-`render` shows a 1:1 studio recipe using exact matches, material synonyms, confirmed mappings, and explicit direct substitutions:
-
-```bash
-uv run umf recipe render recipes/redart_test.source.json
-uv run umf recipe render recipes/redart_test.source.json --batch 1000g
-uv run umf recipe render recipes/redart_test.source.json --scale-on "Soda Ash Solution 18%=100g"
-```
-
-`solve` uses your studio inventory as the allowed base materials and UMF-rebalances the whole base recipe:
-
-```bash
-uv run umf recipe solve recipes/redart_test.source.json
-uv run umf recipe solve recipes/redart_test.source.json --batch 100oz
-uv run umf recipe solve recipes/redart_test.source.json --scale-on "Soda Ash Solution 18%=100g"
-```
-
-Important behavior:
-
-- additions are preserved on top and are not routinely substituted
-- `render` is strict 1:1 substitution
-- `solve` rebalances the full base recipe instead of only swapping one line
-- `solve` compares source and result base UMF (excluding additions) and refuses results outside tolerance for any oxide or for the R2O group. The default permits 0.25 UMF units of absolute error when the source value is at most 1, and 25% of the source value otherwise. Use `--tolerance` to change that fraction.
-- generic concepts like `Potash Feldspar` still require explicit confirmation before resolution
+`Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
 
 ## Tests
-
-Run the test suite with:
 
 ```bash
 UV_CACHE_DIR=.uv-cache uv run --no-sync python -m unittest discover -s tests -v

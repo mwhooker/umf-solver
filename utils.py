@@ -1,12 +1,5 @@
 import re
-import sys
 from pathlib import Path
-from typing import NoReturn
-
-
-def die(msg: str, code: int = 2) -> NoReturn:
-    print(f"ERROR: {msg}", file=sys.stderr)
-    sys.exit(code)
 
 
 def normalize(s: str) -> str:

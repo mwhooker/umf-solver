@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+from constants import FLUXES_DEFAULT, R2O_OXIDES
+from db import OxideDB
+from errors import ValidationError
+from ontology import StudioRecipeLine
+from utils import norm_key, normalize
+
+
+SEGER_RO = ["MgO", "CaO", "SrO", "BaO", "ZnO"]
+SEGER_R2O3 = ["Al2O3", "B2O3", "Fe2O3"]
+SEGER_RO2 = ["SiO2", "TiO2"]
+UNIT_ALIASES = {
+    "g": "g",
+    "gram": "g",
+    "grams": "g",
+    "oz": "oz",
+    "ounce": "oz",
+    "ounces": "oz",
+    "lb": "lb",
+    "lbs": "lb",
+    "pound": "lb",
+    "pounds": "lb",
+    "kg": "kg",
+    "kilogram": "kg",
+    "kilograms": "kg",
+}
+
+
+@dataclass
+class UMFComparisonRow:
+    oxide: str
+    source_umf: float
+    result_umf: float
+    error: float
+    limit: float
+
+
+@dataclass
+class UMFComparison:
+    rows: list[UMFComparisonRow]
+
+    @property
+    def outside_tolerance(self) -> list[str]:
+        return [row.oxide for row in self.rows if row.error > row.limit + 1e-9]
+
+
+@dataclass
+class Batch:
+    name: str | None
+    source: str
+    provider: str
+    lines: list[StudioRecipeLine]
+    mode: str
+    umf_comparison: UMFComparison | None = None
+    weight_amount: float | None = None
+    weight_unit: str | None = None
+    anchor_name: str | None = None
+    anchor_amount: float | None = None
+    anchor_unit: str | None = None
+
+    def scaled_lines(self) -> list[tuple[StudioRecipeLine, float]]:
+        return scale_recipe_lines(self, self.weight_amount, self.anchor_name, self.anchor_amount)
+
+    def materials(self, role: str = "base") -> dict[str, float]:
+        materials: dict[str, float] = {}
+        for line in self.lines:
+            if line.role != role:
+                continue
+            for material, fraction in line.contributions.items():
+                materials[material] = materials.get(material, 0.0) + line.amount * fraction
+        return materials
+
+
+def normalize_unit(unit: str) -> str:
+    key = unit.strip().lower()
+    if key not in UNIT_ALIASES:
+        raise ValidationError(f"Unsupported batch unit: {unit}")
+    return UNIT_ALIASES[key]
+
+
+def parse_batch_quantity(raw: str | None) -> Tuple[float | None, str | None]:
+    if raw is None:
+        return None, None
+    text = raw.strip()
+    match = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*([A-Za-z]+)", text)
+    if match is None:
+        raise ValidationError(f"Invalid batch quantity '{raw}'. Use forms like 100g, 100 oz, 2lb, or 1.5kg.")
+    amount = float(match.group(1))
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValidationError("Batch quantity must be greater than zero.")
+    unit = normalize_unit(match.group(2))
+    return amount, unit
+
+
+def parse_scale_target(raw: str | None) -> Tuple[str | None, float | None, str | None]:
+    if raw is None:
+        return None, None, None
+    if "=" not in raw:
+        raise ValidationError(f"Invalid scale target '{raw}'. Use NAME=100g.")
+    name, quantity = raw.rsplit("=", 1)
+    target_name = normalize(name)
+    if not target_name:
+        raise ValidationError(f"Invalid scale target '{raw}'. Ingredient name cannot be empty.")
+    amount, unit = parse_batch_quantity(quantity)
+    return target_name, amount, unit
+
+
+def scale_recipe_lines(
+    batch: Batch,
+    batch_amount: float | None,
+    scale_target_name: str | None = None,
+    scale_target_amount: float | None = None,
+) -> List[Tuple[StudioRecipeLine, float]]:
+    if batch_amount is not None and scale_target_name is not None:
+        raise ValidationError("Use either --weight or --anchor, not both.")
+
+    if scale_target_name is not None:
+        target_key = norm_key(scale_target_name)
+        target_matches = [line for line in batch.lines if norm_key(line.name) == target_key]
+        if not target_matches:
+            raise ValidationError(f"Scale target not found in studio recipe: {scale_target_name}")
+        if len(target_matches) > 1:
+            raise ValidationError(f"Scale target is ambiguous in studio recipe: {scale_target_name}")
+        current_amount = target_matches[0].amount
+        if current_amount <= 0.0:
+            raise ValidationError(f"Scale target has non-positive amount: {scale_target_name}")
+        if scale_target_amount is None or not math.isfinite(scale_target_amount) or scale_target_amount <= 0:
+            raise ValidationError("Anchor quantity must be finite and greater than zero.")
+        scale = scale_target_amount / current_amount
+        return [(line, line.amount * scale) for line in batch.lines]
+
+    if batch_amount is None:
+        return [(line, line.amount) for line in batch.lines]
+
+    if not math.isfinite(batch_amount) or batch_amount <= 0:
+        raise ValidationError("Batch quantity must be finite and greater than zero.")
+    total_parts = sum(line.amount for line in batch.lines)
+    if total_parts <= 0:
+        raise ValidationError("Cannot scale an empty recipe.")
+    scale = batch_amount / total_parts
+    return [(line, line.amount * scale) for line in batch.lines]
+
+
+def umf_table_rows(db: OxideDB, recipe_db_names: Dict[str, float]) -> Tuple[List[Tuple[str, float, float]], float]:
+    moles = db.oxide_moles_from_recipe(recipe_db_names)
+    umf, flux_moles = db.umf_from_moles(moles, FLUXES_DEFAULT)
+    oxide_order = list(FLUXES_DEFAULT) + [ox for ox in db.oxides if ox not in FLUXES_DEFAULT]
+    rows: List[Tuple[str, float, float]] = []
+    for oxide in oxide_order:
+        if oxide in moles or oxide in umf:
+            rows.append((oxide, float(moles.get(oxide, 0.0)), float(umf.get(oxide, 0.0))))
+    return rows, flux_moles
+
+
+def seger_group_sums(umf: Dict[str, float]) -> Dict[str, float]:
+    return {
+        "RO": sum(umf.get(oxide, 0.0) for oxide in SEGER_RO),
+        "R2O": sum(umf.get(oxide, 0.0) for oxide in R2O_OXIDES),
+        "R2O3": sum(umf.get(oxide, 0.0) for oxide in SEGER_R2O3),
+        "RO2": sum(umf.get(oxide, 0.0) for oxide in SEGER_RO2),
+    }
+
+
+def safe_div(numerator: float, denominator: float) -> float:
+    if abs(denominator) <= 1e-12:
+        return float("nan")
+    return numerator / denominator
+
+
+def compare_base_umf(
+    db: OxideDB, source: dict[str, float], result: dict[str, float], tolerance: float
+) -> UMFComparison:
+    if not source:
+        return UMFComparison([])
+
+    source_umf, _ = db.umf_from_moles(db.oxide_moles_from_recipe(source), FLUXES_DEFAULT)
+    result_umf, _ = db.umf_from_moles(db.oxide_moles_from_recipe(result), FLUXES_DEFAULT)
+    source_umf["R2O"] = sum(source_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
+    result_umf["R2O"] = sum(result_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
+
+    rows = []
+    for oxide in sorted(source_umf.keys() | result_umf.keys()):
+        source_value = source_umf.get(oxide, 0.0)
+        result_value = result_umf.get(oxide, 0.0)
+        error = abs(source_value - result_value)
+        limit = tolerance * max(1.0, abs(source_value))
+        rows.append(UMFComparisonRow(oxide, source_value, result_value, error, limit))
+    return UMFComparison(rows)

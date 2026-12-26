@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from batch import umf_table_rows
+from errors import UmfError, ValidationError
+from formatting import (
+    describe_studio_material,
+    format_aliases,
+    format_batch,
+    format_inspection,
+    format_studio,
+    format_umf_comparison,
+    format_umf_table,
+)
+from studio import DEFAULT_SOLVE_TOLERANCE, Studio
+
+
+def _add(studio: Studio, args: argparse.Namespace) -> None:
+    item = studio.add_material(args.studio_name, material=args.material, contains=args.contains, notes=args.notes)
+    print(f"Added studio material: {item.name} -> {describe_studio_material(item)}")
+
+
+def _remove(studio: Studio, args: argparse.Namespace) -> None:
+    if studio.remove_material(args.studio_name):
+        print(f"Removed studio material: {args.studio_name}")
+    else:
+        print(f"(not in studio inventory) {args.studio_name}")
+
+
+def _alias(studio: Studio, args: argparse.Namespace) -> None:
+    if args.remove is not None:
+        if args.source_term is not None or args.material is not None:
+            raise ValidationError("Use either 'alias SOURCE_TERM MATERIAL' or 'alias --remove SOURCE_TERM'.")
+        if studio.remove_alias(args.remove):
+            print(f"Removed alias: {args.remove}")
+        else:
+            print(f"(not aliased) {args.remove}")
+    elif args.source_term is None:
+        print(format_aliases(studio.mappings))
+    elif args.material is None:
+        raise ValidationError("Setting an alias requires both SOURCE_TERM and MATERIAL.")
+    else:
+        studio.set_alias(args.source_term, args.material)
+        print(f"Alias set: {args.source_term} -> {args.material}")
+
+
+def _list(studio: Studio, _args: argparse.Namespace) -> None:
+    print(format_studio(studio))
+
+
+def _check(studio: Studio, _args: argparse.Namespace) -> None:
+    print("Oxide DB:")
+    print(f"  materials: {len(studio.db.all_materials())}")
+    print(f"  oxides:    {len(studio.db.oxides)}")
+    print(f"Studio: {studio.state_dir}")
+    print(f"  stocked:   {len(studio.inventory.items)}")
+    print(f"  aliases:   {len(studio.mappings.items)}")
+
+
+def _inspect(studio: Studio, args: argparse.Namespace) -> None:
+    inspection = studio.inspect(args.source, include_umf=args.umf)
+    if args.save is not None:
+        inspection.recipe.save(args.save)
+    print(format_inspection(inspection))
+    if args.save is not None:
+        print(f"\nSaved source recipe: {args.save}")
+
+
+def _batch(studio: Studio, args: argparse.Namespace) -> None:
+    batch = studio.make_batch(
+        args.source, strict=args.strict, swaps=args.swap, weight=args.weight, anchor=args.anchor,
+        max_materials=args.max_materials, tolerance=args.tolerance,
+    )
+    output = [format_batch(batch)]
+    if batch.umf_comparison is not None and (not args.strict or args.umf):
+        output.append(format_umf_comparison(batch.umf_comparison))
+    if args.umf and (materials := batch.materials()):
+        rows, flux_moles = umf_table_rows(studio.db, materials)
+        output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles))
+    print("\n\n".join(output))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="umf")
+    parser.add_argument(
+        "--studio", type=Path, metavar="DIR", help="Studio state directory (defaults to UMF_STATE_DIR or .umf_state)."
+    )
+    commands = parser.add_subparsers(required=True)
+
+    studio = commands.add_parser("studio", help="Manage studio materials and aliases.")
+    actions = studio.add_subparsers(required=True)
+    add = actions.add_parser("add")
+    add.add_argument("studio_name")
+    contributions = add.add_mutually_exclusive_group()
+    contributions.add_argument("--material")
+    contributions.add_argument("--contains", action="extend", nargs="+", metavar="MATERIAL=FRACTION")
+    add.add_argument("--notes", default="")
+    add.set_defaults(func=_add)
+
+    remove = actions.add_parser("remove")
+    remove.add_argument("studio_name")
+    remove.set_defaults(func=_remove)
+
+    alias = actions.add_parser("alias")
+    alias.add_argument("source_term", nargs="?")
+    alias.add_argument("material", nargs="?")
+    alias.add_argument("--remove", metavar="SOURCE_TERM")
+    alias.set_defaults(func=_alias)
+
+    actions.add_parser("list").set_defaults(func=_list)
+    actions.add_parser("check").set_defaults(func=_check)
+
+    inspect = commands.add_parser("inspect", help="Import and inspect a source recipe.")
+    inspect.add_argument("source")
+    inspect.add_argument("--umf", action="store_true")
+    inspect.add_argument("--save", type=Path, metavar="PATH")
+    inspect.set_defaults(func=_inspect)
+
+    batch = commands.add_parser("batch", help="Prepare a weighable batch from a source recipe.")
+    batch.add_argument("source")
+    batch.add_argument("--strict", action="store_true", help="Use 1:1 stock matching rather than rebalancing UMF.")
+    batch.add_argument("--swap", action="append", metavar="FROM=TO")
+    scaling = batch.add_mutually_exclusive_group()
+    scaling.add_argument("--weight", metavar="QUANTITY")
+    scaling.add_argument("--anchor", metavar="NAME=QUANTITY")
+    batch.add_argument("--max-materials", type=int, default=6)
+    batch.add_argument(
+        "--tolerance", type=float, default=DEFAULT_SOLVE_TOLERANCE,
+        help="Solve error limit per oxide or R2O: this value times max(1, source UMF) (default: %(default)s).",
+    )
+    batch.add_argument("--umf", action="store_true")
+    batch.set_defaults(func=_batch)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        args.func(Studio.load(args.studio), args)
+    except UmfError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0

@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from elastictabstops import Table
+
+from batch import Batch, UMFComparison, safe_div, seger_group_sums
+from ingredient_api import ResolutionResult
+from ontology import StudioMaterial
+from state import MaterialMappings
+
+if TYPE_CHECKING:
+    from studio import RecipeInspection, Studio
+
+
+def format_text_table(headers: list[str], rows: list[list[str]]) -> str:
+    return str(Table([headers] + rows).to_spaces())
+
+
+def describe_studio_material(item: StudioMaterial) -> str:
+    parts = [f"{material}={fraction:.6g}" for material, fraction in sorted(item.contributions.items())]
+    return ", ".join(parts)
+
+
+def describe_resolution(match: ResolutionResult) -> str:
+    parts = [f"status={match.status}"]
+    if match.matched_concept:
+        parts.append(f"concept={match.matched_concept}")
+    if match.matched_material:
+        parts.append(f"material={match.matched_material}")
+    if match.matched_studio_material:
+        parts.append(f"studio={match.matched_studio_material}")
+    if match.candidate_materials:
+        parts.append("candidates=" + ", ".join(match.candidate_materials))
+    parts.append(f"reason={match.reason}")
+    return "; ".join(parts)
+
+
+def format_umf_table(heading: str, rows: list[tuple[str, float, float]], flux_moles: float) -> str:
+    table = [[oxide, f"{moles:.6f}", f"{umf:.6f}"] for oxide, moles, umf in rows]
+    table.append(["FluxTotal", f"{flux_moles:.6f}", ""])
+    groups = seger_group_sums({oxide: value for oxide, _moles, value in rows})
+    flux_total = groups["RO"] + groups["R2O"]
+    ratios = {
+        "RO/R2O": safe_div(groups["RO"], groups["R2O"]),
+        "(RO+R2O)/R2O3": safe_div(flux_total, groups["R2O3"]),
+        "RO2/R2O3": safe_div(groups["RO2"], groups["R2O3"]),
+        "RO2/(RO+R2O)": safe_div(groups["RO2"], flux_total),
+    }
+    groups["Flux"] = flux_total
+    return "\n".join([
+        heading,
+        format_text_table(["oxide", "moles", "umf"], table),
+        "\nSeger groups:",
+        format_text_table(["group", "value"], [[name, f"{value:.6f}"] for name, value in groups.items()]),
+        "\nFlux ratios:",
+        format_text_table(["ratio", "value"], [[name, f"{value:.6f}"] for name, value in ratios.items()]),
+    ])
+
+
+def format_umf_comparison(comparison: UMFComparison) -> str:
+    heading = "Base UMF comparison (additions excluded):"
+    if not comparison.rows:
+        return f"{heading}\nNo base ingredients to compare."
+    rows = [
+        [row.oxide, f"{row.source_umf:.6f}", f"{row.result_umf:.6f}", f"{row.error:.6f}", f"{row.limit:.6f}"]
+        for row in comparison.rows
+    ]
+    return heading + "\n" + format_text_table(["oxide", "source UMF", "result UMF", "abs. error", "limit"], rows)
+
+
+def format_inspection(inspection: RecipeInspection) -> str:
+    recipe = inspection.recipe
+    output = [f"Imported recipe from: {recipe.source}"]
+    if recipe.name:
+        output.append(f"Name: {recipe.name}")
+    output.extend([f"Provider: {recipe.provider}", "\nSource recipe lines and resolution analysis:"])
+    for line, match in inspection.resolutions:
+        output.append(f"  [{line.role}] {line.original_name}: {line.amount:.6g}")
+        output.append(f"    {describe_resolution(match)}")
+    if inspection.source_umf_rows is not None and inspection.source_flux_moles is not None:
+        output.append("\n" + format_umf_table(
+            "Source UMF (additions excluded):", inspection.source_umf_rows, inspection.source_flux_moles
+        ))
+    return "\n".join(output)
+
+
+def format_batch(batch: Batch) -> str:
+    heading = "Rendered studio recipe from" if batch.mode == "strict" else "Solved studio recipe from"
+    output = [f"{heading}: {batch.source}"]
+    if batch.name:
+        output.append(f"Name: {batch.name}")
+    if batch.weight_amount is not None and batch.weight_unit is not None:
+        output.append(f"Batch: {batch.weight_amount:.6g} {batch.weight_unit} total")
+    if batch.anchor_name is not None and batch.anchor_amount is not None and batch.anchor_unit is not None:
+        output.append(f"Scaled on: {batch.anchor_name}={batch.anchor_amount:.6g} {batch.anchor_unit}")
+    role_order = {"base": 0, "addition": 1}
+    unit = batch.weight_unit or batch.anchor_unit or "parts"
+    rows = []
+    for line, amount in sorted(
+        batch.scaled_lines(),
+        key=lambda pair: (role_order.get(pair[0].role, 99), pair[0].name.lower(), pair[0].name),
+    ):
+        contributions = ", ".join(f"{name}={fraction:.6g}" for name, fraction in sorted(line.contributions.items()))
+        rows.append([line.role, line.name, f"{amount:.2f}", unit, contributions, line.derivation_reason])
+    output.extend(["\nStudio recipe:", format_text_table(["role", "name", "amount", "unit", "contributions", "reason"], rows)])
+    return "\n".join(output)
+
+
+def format_aliases(mappings: MaterialMappings) -> str:
+    output = ["Aliases:"]
+    for item in sorted(mappings.items, key=lambda item: item.source_term.lower()):
+        output.append(f"  {item.source_term} -> {item.material}")
+    if not mappings.items:
+        output.append("  (none)")
+    return "\n".join(output)
+
+
+def format_studio(studio: Studio) -> str:
+    output = ["Studio materials:"]
+    for item in sorted(studio.inventory.items, key=lambda item: item.name.lower()):
+        output.append(item.name)
+        output.append(f"  contributions: {describe_studio_material(item)}")
+        if item.notes:
+            output.append(f"  notes: {item.notes}")
+    if not studio.inventory.items:
+        output.append("  (none)")
+    output.append(format_aliases(studio.mappings))
+    return "\n".join(output)

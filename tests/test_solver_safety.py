@@ -6,10 +6,11 @@ from pathlib import Path
 
 from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
 from db import OxideDB
-from ontology import OntologyCatalog, SourceRecipe, SourceRecipeLine
+from ontology import OntologyCatalog
+from recipe import SourceRecipeLine
 from solver import solve_base_reformulation
 from state import MaterialMappings, StudioInventory
-from umf import solve_source_recipe_to_studio
+from umf import Recipe, ResolutionError, SolverError, Studio, ValidationError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,8 +23,8 @@ class SolverSafetyTests(unittest.TestCase):
         cls.catalog = OntologyCatalog.load(ROOT / "umf_data" / "ontology_catalog.json")
 
     @staticmethod
-    def source_recipe(*lines) -> SourceRecipe:
-        return SourceRecipe(
+    def source_recipe(*lines) -> Recipe:
+        return Recipe(
             name="Solver safety test",
             provider="generic",
             source="test",
@@ -33,15 +34,15 @@ class SolverSafetyTests(unittest.TestCase):
             ],
         )
 
-    def run_solve(self, recipe: SourceRecipe, inventory: StudioInventory, *options):
+    def run_solve(self, recipe: Recipe, inventory: StudioInventory, *options):
         with tempfile.TemporaryDirectory() as tmpdir:
             state_dir = Path(tmpdir)
             recipe_path = state_dir / "source.json"
             recipe.save(recipe_path)
             inventory.save(state_dir / "studio_inventory.json")
             return subprocess.run(
-                [sys.executable, str(ROOT / "umf.py"), "--state-dir", tmpdir,
-                 "recipe", "solve", str(recipe_path), *options],
+                [sys.executable, str(ROOT / "umf.py"), "--studio", tmpdir,
+                 "batch", str(recipe_path), *options],
                 capture_output=True, text=True, check=False,
             )
 
@@ -63,6 +64,29 @@ class SolverSafetyTests(unittest.TestCase):
         self.assertIn("Solved studio recipe", accepted.stdout)
         self.assertRegex(accepted.stdout, r"SiO2\s+6\.\d+\s+0\.000000\s+6\.\d+")
 
+    def test_batch_reports_tolerance_errors_as_data(self) -> None:
+        studio = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
+        studio.add_material("Whiting", save=False)
+        recipe = self.source_recipe(("Custer", 100, "base"))
+        with self.assertRaises(SolverError) as error:
+            studio.make_batch(recipe)
+        self.assertIn("SiO2", error.exception.outside_tolerance)
+        self.assertIn("result UMF", error.exception.comparison)
+        comparison = studio.make_batch(recipe, tolerance=1).umf_comparison
+        self.assertEqual(comparison.outside_tolerance, [])
+        self.assertGreater(next(row.source_umf for row in comparison.rows if row.oxide == "SiO2"), 6)
+
+    def test_batch_rejects_invalid_scale_or_swap(self) -> None:
+        studio = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
+        studio.add_material("Custer", save=False)
+        recipe = self.source_recipe(("Custer", 100, "base"))
+        for options in ({"weight": "10mg"}, {"weight": "10g", "anchor": "Custer=1g"}, {"anchor": "Missing=1g"}):
+            with self.subTest(options=options), self.assertRaises(ValidationError):
+                studio.make_batch(recipe, strict=True, **options)
+        for swaps in (["Custer"], ["Custer=Unlisted"], {"Custer": "Whiting"}):
+            with self.subTest(swaps=swaps), self.assertRaises(ResolutionError):
+                studio.make_batch(recipe, swaps=swaps)
+
     def test_cli_compares_base_only_by_default(self) -> None:
         recipe = self.source_recipe(("Whiting", 100, "base"), ("Custer", 10, "addition"))
         inventory = StudioInventory()
@@ -76,6 +100,27 @@ class SolverSafetyTests(unittest.TestCase):
         self.assertIn("result UMF", result.stdout)
         self.assertRegex(result.stdout, r"CaO\s+1\.000000\s+1\.000000\s+0\.000000")
         self.assertNotIn("SiO2", result.stdout)
+
+    def test_cli_strict_swap_and_anchor_from_canonical_stock(self) -> None:
+        recipe = self.source_recipe(("Custer", 100, "base"), ("Whiting", 5, "addition"))
+        inventory = StudioInventory()
+        for material in ("Custer", "Mahavir", "Whiting"):
+            inventory.add(material, material)
+        result = self.run_solve(recipe, inventory, "--strict", "--swap", "Custer=Mahavir",
+                                "--anchor", "Mahavir=50g", "--umf")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"base\s+Mahavir\s+50\.00\s+g")
+        self.assertRegex(result.stdout, r"addition\s+Whiting\s+2\.50\s+g")
+        self.assertIn("Base UMF comparison (additions excluded)", result.stdout)
+        self.assertIn("Flux ratios:", result.stdout)
+
+    def test_strict_swap_preserves_dry_mass_from_named_solution(self) -> None:
+        studio = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
+        studio.add_material("Soda Ash Solution", contains=["Soda Ash=0.2"], save=False)
+        studio.add_material("Custer", save=False)
+        recipe = self.source_recipe(("Soda Ash Solution", 100, "base"))
+        batch = studio.make_batch(recipe, strict=True, swaps={"Soda Ash": "Custer"})
+        self.assertEqual(batch.materials(), {"Custer": 20})
 
     def test_cli_handles_additions_only_and_rejects_invalid_tolerance(self) -> None:
         recipe = self.source_recipe(("Whiting", 5, "addition"))
@@ -125,7 +170,7 @@ class SolverSafetyTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Whiting", "Whiting")
 
-        result = solve_source_recipe_to_studio(self.db, self.catalog, inventory, MaterialMappings(), recipe, 6)
+        result = Studio(ROOT, self.db, self.catalog, inventory, MaterialMappings()).make_batch(recipe)
         self.assertEqual([(line.role, line.name, line.amount) for line in result.lines],
                          [("base", "Whiting", 100), ("addition", "Whiting", 5)])
 
@@ -140,7 +185,7 @@ class SolverSafetyTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 recipe = self.source_recipe((source, 50, "base"), ("Whiting", 50, "base"))
-                result = solve_source_recipe_to_studio(self.db, self.catalog, inventory, MaterialMappings(), recipe, 6)
+                result = Studio(ROOT, self.db, self.catalog, inventory, MaterialMappings()).make_batch(recipe)
                 flint = next(line for line in result.lines if line.material == "Flint")
                 self.assertEqual(flint.name, expected)
                 self.assertAlmostEqual(flint.amount, 50)
