@@ -139,6 +139,20 @@ class IngredientResolverTests(unittest.TestCase):
                 self.assertIn("(not in studio inventory)", out.getvalue())
             self.assertEqual(Studio.load(tmpdir).inventory.items, [])
 
+    def test_cli_inspects_and_saves_before_reporting_unresolved_umf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "glaze.txt"
+            source.write_text("100 Unlisted Feldspar\n", encoding="utf-8")
+            saved = Path(tmpdir) / "source.json"
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main(["--studio", tmpdir, "inspect", str(source), "--umf", "--save", str(saved)]), 2)
+            self.assertEqual(Recipe.load(saved), Recipe.load(source))
+            self.assertIn("resolution analysis:", stdout.getvalue())
+            self.assertIn("status=unresolved", stdout.getvalue())
+            self.assertIn("Saved source recipe:", stdout.getvalue())
+            self.assertIn("ERROR: Cannot compute source UMF", stderr.getvalue())
+
     def test_cli_inspect_umf_uses_source_base_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / "glaze.txt"

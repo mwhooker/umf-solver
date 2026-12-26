@@ -137,12 +137,16 @@ class Studio:
         recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
         inspection = RecipeInspection(recipe, [(line, self.resolve(line.original_name, recipe.provider)) for line in recipe.lines])
         if include_umf:
-            materials, unresolved = _source_recipe_materials(self._source_resolver(), recipe)
-            if unresolved:
-                raise ResolutionError("Cannot compute source UMF:\n  - " + "\n  - ".join(unresolved))
-            if materials:
-                inspection.source_umf_rows, inspection.source_flux_moles = umf_table_rows(self.db, materials)
+            inspection.source_umf_rows, inspection.source_flux_moles = self.source_umf(recipe)
         return inspection
+
+    def source_umf(self, recipe: Recipe) -> tuple[list[tuple[str, float, float]] | None, float | None]:
+        materials, unresolved = _source_recipe_materials(self._source_resolver(), recipe)
+        if unresolved:
+            raise ResolutionError("Cannot compute source UMF:\n  - " + "\n  - ".join(unresolved))
+        if not materials:
+            return None, None
+        return umf_table_rows(self.db, materials)
 
     def _parse_swaps(self, swaps: dict[str, str] | list[str] | None) -> dict[str, str]:
         if not swaps:

@@ -61,12 +61,16 @@ def _check(studio: Studio, _args: argparse.Namespace) -> None:
 
 
 def _inspect(studio: Studio, args: argparse.Namespace) -> None:
-    inspection = studio.inspect(args.source, include_umf=args.umf)
+    inspection = studio.inspect(args.source)
     if args.save is not None:
         inspection.recipe.save(args.save)
     print(format_inspection(inspection))
     if args.save is not None:
         print(f"\nSaved source recipe: {args.save}")
+    if args.umf:
+        rows, flux_moles = studio.source_umf(inspection.recipe)
+        if rows is not None and flux_moles is not None:
+            print("\n" + format_umf_table("Source UMF (additions excluded):", rows, flux_moles))
 
 
 def _batch(studio: Studio, args: argparse.Namespace) -> None:
