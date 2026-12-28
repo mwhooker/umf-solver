@@ -108,11 +108,13 @@ def format_oxide_analysis_table(analysis: OxideAnalysis, metrics: UMFMetrics) ->
     ])
 
 
-def _comparison_cells(values: list[float], precision: int = 6) -> list[str]:
+def _comparison_cells(
+    values: list[float], precision: int = 6, *, basis_matches: list[bool] | None = None,
+) -> list[str]:
     first = values[0]
     cells = [f"{first:.{precision}f}" if math.isfinite(first) else "—"]
-    for value in values[1:]:
-        delta = value - first
+    for index, value in enumerate(values[1:], start=1):
+        delta = value - first if basis_matches is None or basis_matches[index] else math.nan
         if math.isfinite(delta) and round(delta, precision) == 0:
             delta = 0.0
         cells.extend([
@@ -129,12 +131,14 @@ def format_recipe_comparison(
     columns = ["#1"]
     ingredient_names: dict[tuple[str, str], str] = {}
     ingredient_amounts = []
+    has_base = []
     for index, (recipe, _, _) in enumerate(summaries, start=1):
         output.append(f"  #{index}: {recipe.name or recipe.source}")
         if index > 1:
             columns.extend([f"#{index}", f"Δ #{index} vs #1"])
         base_total = sum(line.amount for line in recipe.base_lines)
-        scale = 100 / base_total if base_total > 0 else 1.0
+        has_base.append(base_total > 0)
+        scale = 100 / base_total if has_base[-1] else 1.0
         amounts: dict[tuple[str, str], float] = {}
         for line in recipe.lines:
             key = (line.role, norm_key(line.original_name))
@@ -142,10 +146,11 @@ def format_recipe_comparison(
             amounts[key] = amounts.get(key, 0.0) + line.amount * scale
         ingredient_amounts.append(amounts)
 
-    ingredient_rows = [
-        [key[0], ingredient_names[key], *_comparison_cells([amounts.get(key, 0.0) for amounts in ingredient_amounts], 2)]
-        for key in sorted(ingredient_names, key=lambda key: (key[0] != "base", key[1]))
-    ]
+    basis_matches = [present == has_base[0] for present in has_base]
+    ingredient_rows = []
+    for key in sorted(ingredient_names, key=lambda key: (key[0] != "base", key[1])):
+        values = [amounts.get(key, 0.0) for amounts in ingredient_amounts]
+        ingredient_rows.append([key[0], ingredient_names[key], *_comparison_cells(values, 2, basis_matches=basis_matches)])
     output.extend([
         "\nIngredients (parts per 100 dry base, when present):",
         format_text_table(["Role", "Ingredient", *columns], ingredient_rows),

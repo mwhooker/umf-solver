@@ -143,6 +143,19 @@ class TestOxideAnalysis(unittest.TestCase):
         self.assertRegex(output, r"LOI \(%\)\s+—\s+10\.500000\s+—")
         self.assertRegex(output, r"Stull region\s+undefined\s+glossy\s+changed")
 
+    def test_compare_ingredient_deltas_only_for_matching_bases(self) -> None:
+        unscaled = self.write_recipe("unscaled", "+8 Rutile\n")
+        scaled = self.write_recipe("scaled", "100 Custer\n100 Whiting\n+6 Rutile\n")
+        for sources, expected in (
+            ((scaled, unscaled, self.source), ["3.00", "8.00", "—", "5.00", "+2.00"]),
+            ((unscaled, scaled), ["8.00", "3.00", "—"]),
+        ):
+            with self.subTest(sources=sources):
+                code, output, errors = self.run_command("compare", *map(str, sources))
+                self.assertEqual((code, errors), (0, ""))
+                row = next(line.split() for line in output.splitlines() if line.startswith("addition"))
+                self.assertEqual(row, ["addition", "Rutile", *expected])
+
     def test_compare_requires_two_sources_and_handles_flux_free_or_unresolved_base(self) -> None:
         with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as exit_context:
             main(["compare", str(self.source)])
