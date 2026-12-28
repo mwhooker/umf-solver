@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 import re
 import urllib.parse
 import urllib.request
 from html import unescape
+from html.parser import HTMLParser
+from http.client import HTTPException
 from pathlib import Path
 from typing import List, Optional, Tuple
+from urllib.error import HTTPError
 
 from errors import RecipeImportError
 from recipe import Recipe, SourceRecipeLine
@@ -38,7 +42,7 @@ def _download_text(url: str) -> str:
         with urllib.request.urlopen(req, timeout=30) as resp:
             charset = resp.headers.get_content_charset() or "utf-8"
             return resp.read().decode(charset, errors="replace")
-    except (OSError, LookupError, ValueError) as exc:
+    except (OSError, HTTPException, LookupError, ValueError) as exc:
         raise RecipeImportError(f"Failed to fetch {url}: {exc}") from exc
 
 
@@ -244,8 +248,204 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
 
 
 def import_recipe(source: str) -> Recipe:
+    glazy = _glazy_recipe_url(source)
+    if glazy is not None:
+        url, recipe_id = glazy
+        return _import_glazy_recipe(url, source, recipe_id)
     text, label = _read_source_text(source)
     return _parse_recipe_text(text, label)
+
+
+def _glazy_recipe_url(source: str) -> Optional[Tuple[str, str]]:
+    try:
+        url = urllib.parse.urlsplit(source)
+    except ValueError:
+        return None
+    if url.scheme not in {"http", "https"}:
+        return None
+    if url.hostname in {"glazy.org", "www.glazy.org"}:
+        match = re.fullmatch(r"/recipes/([0-9]+)/?", url.path)
+        if match:
+            return _glazy_page_url(match[1]), match[1]
+    elif url.hostname == "api.glazy.org":
+        match = re.fullmatch(r"/api/recipes/([0-9]+)/?", url.path)
+        if match:
+            return source, match[1]
+    return None
+
+
+def _glazy_page_url(recipe_id: str) -> str:
+    return f"https://glazy.org/recipes/{recipe_id}"
+
+
+def _import_glazy_recipe(url: str, source: str, recipe_id: str) -> Recipe:
+    page_url = _glazy_page_url(recipe_id)
+    if url != page_url:
+        try:
+            text = _download_text(url)
+        except RecipeImportError as exc:
+            if not isinstance(exc.__cause__, HTTPError) or exc.__cause__.code != 404:
+                raise
+        else:
+            return _parse_glazy_recipe(text, source, recipe_id)
+
+    text = _download_text(page_url)
+    if text.lstrip().startswith("{"):
+        return _parse_glazy_recipe(text, source, recipe_id)
+    return _parse_glazy_html(text, source, recipe_id)
+
+
+class _GlazyPageParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.headings: dict[str, str] = {}
+        self.tables: list[list[list[str]]] = []
+        self._heading: str | None = None
+        self._heading_text: list[str] = []
+        self._table: list[list[str]] = []
+        self._table_depth = 0
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"h1", "title"} and not self.headings.get(tag):
+            self._heading = tag
+            self._heading_text = []
+        if tag == "table":
+            self._table_depth += 1
+            if self._table_depth == 1:
+                self._table = []
+        elif self._table_depth == 1:
+            if tag == "tr":
+                self._row = []
+            elif tag in {"td", "th"} and self._row is not None:
+                self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._heading is not None:
+            self._heading_text.append(data)
+        if self._table_depth == 1 and self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == self._heading:
+            self.headings[tag] = normalize("".join(self._heading_text))
+            self._heading = None
+        if tag == "table" and self._table_depth:
+            if self._table_depth == 1:
+                self.tables.append(self._table)
+                self._row = self._cell = None
+            self._table_depth -= 1
+        elif self._table_depth == 1:
+            if tag in {"td", "th"} and self._cell is not None and self._row is not None:
+                self._row.append(normalize("".join(self._cell)))
+                self._cell = None
+            elif tag == "tr" and self._row is not None:
+                self._table.append(self._row)
+                self._row = self._cell = None
+
+
+def _parse_glazy_html(text: str, source: str, recipe_id: str) -> Recipe:
+    parser = _GlazyPageParser()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (AssertionError, ValueError) as exc:
+        raise RecipeImportError(f"Invalid Glazy recipe page from {source}: {exc}") from exc
+
+    for table in parser.tables:
+        for index, row in enumerate(table):
+            columns = [cell.casefold() for cell in row]
+            if "material" in columns and "amount" in columns:
+                material_column, amount_column = columns.index("material"), columns.index("amount")
+                break
+        else:
+            continue
+        break
+    else:
+        raise RecipeImportError(f"No recipe table found in Glazy page from {source}")
+
+    lines: list[SourceRecipeLine] = []
+    role = "base"
+    for row in table[index + 1:]:
+        if not any(row):
+            continue
+        material = row[material_column] if material_column < len(row) else ""
+        label = material.casefold()
+        if label == "total base":
+            role = "addition"
+            continue
+        if label == "total" or label.startswith("total "):
+            break
+        if not material:
+            raise RecipeImportError(f"Missing material name for Glazy ingredient {len(lines) + 1} from {source}")
+        amount = _glazy_amount(row[amount_column] if amount_column < len(row) else "", material)
+        lines.append(SourceRecipeLine(material, amount, role, "glazy", len(lines)))
+
+    if not lines:
+        raise RecipeImportError(f"No recipe ingredients found in Glazy page from {source}")
+    title = parser.headings.get("title", "").removesuffix(" | Glazy")
+    return Recipe(parser.headings.get("h1") or title or f"Glazy Recipe {recipe_id}", "glazy", source, lines)
+
+
+def _glazy_amount(text: str, material: str) -> float:
+    amount = _ingredient_amount(text, material)
+    if amount <= 0:
+        raise RecipeImportError(f"Invalid ingredient amount for {material}: {text}")
+    return amount
+
+
+def _glazy_field(data: dict, *names: str):
+    return next((data[name] for name in names if name in data), None)
+
+
+def _parse_glazy_recipe(text: str, source: str, recipe_id: str) -> Recipe:
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise RecipeImportError(f"Invalid Glazy JSON from {source}: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise RecipeImportError(f"Invalid Glazy recipe response from {source}")
+    data = payload.get("data", payload)
+    for envelope in (payload, data):
+        if not isinstance(envelope, dict):
+            raise RecipeImportError(f"Invalid Glazy recipe response from {source}")
+        api_error = envelope.get("error") or envelope.get("message")
+        if api_error:
+            message = api_error.get("message") if isinstance(api_error, dict) else api_error
+            raise RecipeImportError(f"Glazy returned an error for {source}: {message or 'Unknown error'}")
+
+    components = _glazy_field(data, "materialComponents", "material_components", "recipeComponents", "components")
+    if not isinstance(components, list) or not components:
+        raise RecipeImportError(f"No recipe ingredients found in Glazy response from {source}")
+
+    lines = []
+    for index, component in enumerate(components):
+        if not isinstance(component, dict):
+            raise RecipeImportError(f"Invalid Glazy ingredient {index + 1} from {source}")
+        material = component.get("material")
+        name = material.get("name") if isinstance(material, dict) else None
+        if not isinstance(name, str) or not normalize(name):
+            name = _glazy_field(component, "materialName", "name")
+        if not isinstance(name, str) or not (name := normalize(name)):
+            raise RecipeImportError(f"Missing material name for Glazy ingredient {index + 1} from {source}")
+
+        raw_amount = _glazy_field(component, "percentageAmount", "percentage_amount", "amount")
+        amount = _glazy_amount(str(raw_amount), name)
+
+        additional = _glazy_field(component, "isAdditional", "is_additional")
+        if isinstance(additional, str):
+            additional = additional.strip().lower() in {"1", "true"}
+        lines.append(SourceRecipeLine(name, amount, "addition" if additional else "base", "glazy", index))
+
+    name = data.get("name")
+    return Recipe(
+        name=(normalize(name) if isinstance(name, str) else "") or f"Glazy Recipe {recipe_id}",
+        provider="glazy",
+        source=source,
+        lines=lines,
+    )
 
 
 def _parse_recipe_text(text: str, label: str) -> Recipe:
@@ -259,8 +459,7 @@ def _parse_recipe_text(text: str, label: str) -> Recipe:
 
     if "doesn't work properly without JavaScript enabled" in text and "glazy" in label.lower():
         raise RecipeImportError(
-            "Direct Glazy recipe URLs are JavaScript-driven. Export the recipe from Glazy "
-            "or save/copy the ingredient text to a local file and import that file instead."
+            "Could not find recipe ingredients. Use a Glazy recipe URL or import a saved Glazy export."
         )
 
     provider = _provider_for_source(label)
