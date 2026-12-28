@@ -146,7 +146,9 @@ class Studio:
 
     def inspect(self, recipe_or_source: Recipe | Path | str, *, include_umf: bool = False) -> RecipeInspection:
         recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
-        inspection = RecipeInspection(recipe, [(line, self.resolve(line.original_name, recipe.provider)) for line in recipe.lines])
+        inspection = RecipeInspection(recipe, [
+            (line, self.resolve(line.original_name, _recipe_line_provider(recipe, line))) for line in recipe.lines
+        ])
         if include_umf:
             inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics = self.source_umf_summary(recipe)
         return inspection
@@ -157,9 +159,16 @@ class Studio:
             return None, None
         return umf_table_rows(self.db, materials)
 
-    def source_umf_summary(self, recipe: Recipe) -> tuple[list[tuple[str, float, float]] | None, float | None, UMFMetrics]:
+    def source_umf_summary(
+        self, recipe: Recipe, *, allow_flux_free: bool = False,
+    ) -> tuple[list[tuple[str, float, float]] | None, float | None, UMFMetrics]:
         materials = self._source_umf_materials(recipe)
-        rows, flux_moles = umf_table_rows(self.db, materials) if materials else (None, None)
+        if not materials:
+            rows, flux_moles = None, None
+        elif allow_flux_free and not self._has_flux(materials):
+            rows, flux_moles = None, 0.0
+        else:
+            rows, flux_moles = umf_table_rows(self.db, materials)
         return rows, flux_moles, calculate_umf_metrics(self.db, materials)
 
     def _source_umf_materials(self, recipe: Recipe) -> dict[str, float]:
@@ -312,6 +321,10 @@ def _studio_material_amount_for(item: StudioMaterial, material: str, target_amou
     return target_amount / fraction
 
 
+def _recipe_line_provider(recipe: Recipe, line: SourceRecipeLine) -> str:
+    return line.provider if recipe.provider == "blend" else recipe.provider
+
+
 def _source_recipe_materials(
     resolver: IngredientResolver,
     recipe: Recipe,
@@ -320,7 +333,7 @@ def _source_recipe_materials(
     unresolved: List[str] = []
 
     for line in recipe.base_lines:
-        match = resolver.resolve(line.original_name, provider=recipe.provider)
+        match = resolver.resolve(line.original_name, provider=_recipe_line_provider(recipe, line))
         if match.status in {"exact_material", "material_synonym", "mapped_material", "concept_material"} and match.matched_material is not None:
             materials[match.matched_material] = materials.get(match.matched_material, 0.0) + line.amount
             continue
@@ -343,7 +356,8 @@ def _render_strict_batch(
     source_base: dict[str, float] = {}
 
     for line in recipe.lines:
-        match = resolver.resolve(line.original_name, provider=recipe.provider)
+        provider = _recipe_line_provider(recipe, line)
+        match = resolver.resolve(line.original_name, provider=provider)
 
         if line.role == "addition":
             if match.status == "exact_studio_material":
@@ -382,7 +396,7 @@ def _render_strict_batch(
             continue
 
         source_amount = line.amount
-        canonical = source_resolver.resolve(line.original_name, provider=recipe.provider).matched_material
+        canonical = source_resolver.resolve(line.original_name, provider=provider).matched_material
         if canonical is not None:
             source_base[canonical] = source_base.get(canonical, 0.0) + line.amount
         if match.status == "exact_studio_material":
@@ -478,7 +492,7 @@ def _solve_batch(
     required_base_materials: set[str] = set()
 
     for line in recipe.lines:
-        match = resolver.resolve(line.original_name, provider=recipe.provider)
+        match = resolver.resolve(line.original_name, provider=_recipe_line_provider(recipe, line))
 
         if line.role == "addition":
             if match.status == "exact_studio_material":

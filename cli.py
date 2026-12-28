@@ -5,12 +5,14 @@ import sys
 from pathlib import Path
 
 from batch import WEIGHT_MODES, umf_table_rows
+from blends import line_blend, triaxial_blend
 from constants import DEFAULT_POWDER_DENSITY
 from errors import UmfError, ValidationError
 from formatting import (
     describe_studio_material,
     format_aliases,
     format_batch,
+    format_blend,
     format_inspection,
     format_studio,
     format_umf_comparison,
@@ -89,6 +91,16 @@ def _batch(studio: Studio, args: argparse.Namespace) -> None:
     print("\n\n".join(output))
 
 
+def _blend(studio: Studio, args: argparse.Namespace) -> None:
+    if args.blend_type == "line":
+        points = line_blend(args.recipe_a, args.recipe_b, steps=args.steps, studio=studio, include_umf=args.umf)
+    else:
+        points = triaxial_blend(
+            args.recipe_a, args.recipe_b, args.recipe_c, steps=args.steps, studio=studio, include_umf=args.umf,
+        )
+    print(format_blend(points))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="umf")
     parser.add_argument(
@@ -150,6 +162,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     batch.add_argument("--umf", action="store_true")
     batch.set_defaults(func=_batch)
+
+    blend = commands.add_parser("blend", help="Blend source recipes by dry base weight.")
+    blend_types = blend.add_subparsers(dest="blend_type", required=True)
+    line = blend_types.add_parser("line", help="Blend between two recipes.")
+    triaxial = blend_types.add_parser("triaxial", help="Blend between three corner recipes.")
+    triaxial.add_argument("recipe_a")
+    triaxial.add_argument("recipe_b")
+    triaxial.add_argument("recipe_c")
+    line.add_argument("recipe_a")
+    line.add_argument("recipe_b")
+    for subcommand in (line, triaxial):
+        subcommand.add_argument("--steps", type=int, default=5, help="Points or triangular rows (default: %(default)s).")
+        subcommand.add_argument("--umf", action="store_true", help="Show dry-base UMF and glaze metrics.")
+        subcommand.set_defaults(func=_blend)
     return parser
 
 

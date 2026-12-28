@@ -61,9 +61,20 @@ Every batch reports its **dry total** (base plus additions). Add `--water PERCEN
 
 Any part of a stock material not listed in its contributions is treated as water: it is left out of the dry weight and counts toward the requested water, and the output shows how much is left to add. A request for less water than the stock solutions already contain is rejected. Without `--weight` or `--anchor`, weights are in parts and mL and volume are omitted.
 
+## Blend: test between source recipes
+
+```bash
+uv run umf blend line glaze-a.txt glaze-b.txt --steps 5 --umf
+uv run umf blend triaxial glaze-a.txt glaze-b.txt glaze-c.txt --steps 5 --umf
+```
+
+The input recipes accept the same files and URLs as `inspect`. A five-step line blend prints five recipes, with A/B percentages of 100/0, 75/25, 50/50, 25/75, and 0/100. A five-step triaxial blend prints 15 recipes in five triangular rows, starting with pure A and ending with the B–C edge. Both commands default to five steps and require at least two.
+
+Each corner's positive dry base total is scaled to 100 parts, and its additions are scaled by the same factor. A corner without a positive base total is left unscaled. The calculators mix those normalized amounts by corner weight, keeping the base and additions separate. Use `--umf` to show the UMF and glaze metrics for each blended base; additions do not contribute to the chemistry. The oxide moles mix proportionally, but UMF values are recalculated using each point's total flux moles, not averaged from the corners.
+
 ## Glaze chemistry metrics
 
-`inspect --umf` and `batch --umf` include the following metrics for the dry base (excluding additions and stock-solution liquid). The batch comparison shows both source and result values; these metrics do not affect the solver's tolerance check.
+`inspect --umf`, `batch --umf`, and the blend commands with `--umf` include the following metrics for the dry base (excluding additions and stock-solution liquid). The batch comparison shows both source and result values; these metrics do not affect the solver's tolerance check.
 
 - **SiO2:Al2O3** and **R2O:RO** are molar ratios. R2O sums Li2O, Na2O and K2O; RO sums MgO, CaO, SrO, BaO and ZnO. A zero or near-zero denominator gives `nan` (undefined).
 - **Seger groups:** The bundled database includes P2O5, ZrO2, SnO2, CoO, CuO, MnO, NiO and Cr2O3. The summary includes P2O5 and the opacifiers ZrO2 and SnO2 in the RO2 (glass former/opacifier) group and the five colorant oxides in Other. They do not count toward flux unity. This keeps the solver's existing flux set rather than adopting all of Glazy's traditional or extended groups.
@@ -95,6 +106,18 @@ except UmfError as exc:
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
+
+Use the blend functions with `Recipe` objects, paths, or URL strings:
+
+```python
+from umf import line_blend, triaxial_blend
+
+line = line_blend("glaze-a.txt", "glaze-b.txt", steps=5)
+triangle = triaxial_blend("glaze-a.txt", "glaze-b.txt", "glaze-c.txt", steps=5)
+print(line[2].weights, line[2].recipe.base_lines, line[2].metrics)
+```
+
+Both return a list of `BlendPoint` objects. `weights` are fractions in A/B(/C) order, and `index`, `row`, and `col` are zero-based (`row` and `col` are set only for triaxial points). Pass `studio=studio` to use a specific studio for chemistry, or `include_umf=False` to skip `umf_rows`, `flux_moles`, and `metrics`.
 
 ## Tests
 
