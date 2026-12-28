@@ -5,6 +5,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from cli import _read_custom_analysis
 from constants import FLUXES_DEFAULT
 from db import OxideDB
 from recipe import SourceRecipeLine
@@ -201,6 +202,18 @@ class CustomMaterialsTests(unittest.TestCase):
         ash = reloaded.get_custom_material("Local Ash")
         self.assertEqual((ash.oxides, ash.loi, ash.notes), ({"CaO": 42, "SiO2": 15}, 0, "Kiln 2"))
         self.assertIn("LOI: 25% (estimated)", self.run_cli("show", "Bare Analysis")[1])
+
+    def test_json_analysis_import_rejects_duplicate_keys(self) -> None:
+        path = self.root / "duplicates.json"
+        for content, duplicate in (
+            ('{"oxides":{"SiO2":50,"SiO2":60}}', "SiO2"),
+            ('{"oxides":{"SiO2":50,"sio2":60}}', "sio2"),
+            ('{"oxides":{"SiO2":50},"loi":10,"loi":20}', "loi"),
+        ):
+            with self.subTest(content=content):
+                path.write_text(content, encoding="utf-8")
+                with self.assertRaisesRegex(ValidationError, f"Duplicate JSON key: {duplicate}"):
+                    _read_custom_analysis(path)
 
     def test_cli_errors_are_reported_without_saving(self) -> None:
         bad_json = self.root / "bad.json"

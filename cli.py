@@ -88,10 +88,22 @@ def _parse_custom_oxide_flags(values: list[str]) -> dict[str, float]:
     return oxides
 
 
+def _unique_analysis_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = {}
+    seen = set()
+    for name, value in pairs:
+        key = name.strip().casefold()
+        if key in seen:
+            raise ValidationError(f"Duplicate JSON key: {name}")
+        seen.add(key)
+        fields[name] = value
+    return fields
+
+
 def _read_custom_analysis(path: Path) -> dict:
     try:
         if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_analysis_keys)
             if not isinstance(data, dict) or "oxides" not in data or data.keys() - {"oxides", "loi", "notes"}:
                 raise ValidationError("Expected a JSON object with oxides and optional loi and notes.")
             return data
