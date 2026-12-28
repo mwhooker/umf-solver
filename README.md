@@ -17,6 +17,8 @@ uv run umf studio add Custer
 uv run umf studio add "Silica 325M" --material Flint --notes "fine mesh"
 uv run umf studio add "Soda Ash Solution 18%" --contains "Soda Ash=0.18"
 uv run umf studio add "Clay Blend" --contains "EPK=0.6" "OM4=0.4"
+uv run umf studio price Custer 4.50/kg
+uv run umf studio price "Silica 325M" 2.00/lb
 uv run umf studio alias "Potash Feldspar" Custer
 uv run umf studio alias
 uv run umf studio list
@@ -25,6 +27,8 @@ uv run umf studio alias --remove "Potash Feldspar"
 ```
 
 Use a canonical DB name to add it directly, or give your stock its own label. A solution or blend lists its active material fractions; any remainder (such as water) contributes weight but not modeled oxides. Generic concepts such as `Potash Feldspar` stay ambiguous until you confirm a material with an alias.
+
+Prices are optional and apply to the named studio stock, not the canonical material. Enter an amount per kg, g, lb, or oz (an initial `$` is optional); `studio list` displays the saved price per kg. Use the same currency for all prices.
 
 ## Inspect: understand a source recipe
 
@@ -71,6 +75,10 @@ uv run umf batch glaze.txt --swap "Kona F-4 Feldspar=Minspar" --max-materials 6 
 By default, batch uses stocked materials to rebalance the entire base and compares source and result UMF. It refuses results outside tolerance for any oxide or the R2O group. The default allows absolute error of 0.25 UMF units when the source value is at most 1, and 25% of the source value otherwise. `--strict` uses 1:1 material matching instead of rebalancing; `--swap` explicitly replaces a base material. Additions remain separate and are not substituted.
 
 `--weight` sets a dry batch weight. With the default `--weight-mode base`, the base is scaled to that weight and additions are extra; `--weight-mode total` scales base plus additions together to it. `--anchor` instead fixes one studio stock line by name to a given weight. Quantities accept g, kg, oz, and lb. With neither option, amounts are shown in parts. `--umf` adds detailed result chemistry and flux ratios and, in strict mode, shows the comparison when available.
+
+### Batch cost
+
+`batch` and `target` show costs automatically when any ingredient has a price. Use `--cost` to show missing prices even when none are set. With `--weight` or `--anchor`, the output includes per-ingredient costs and the batch total; without a weight, it shows only cost per kg dry. A stock solution is priced by its full weighed amount, including liquid. The per-kg figure divides by the total dry weight, including additions but excluding liquid; separately added water is not priced. Missing prices are listed as a warning, and any amounts shown account only for priced ingredients.
 
 ### Water and specific gravity
 
@@ -144,6 +152,8 @@ except UmfError as exc:
 ```
 
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
+
+`studio.set_price("Custer", "4.50/kg")` saves a unit price. `batch.cost(studio.inventory)` returns a `BatchCost` with `ingredient_costs` keyed by studio stock name, `total_cost`, `cost_per_kg_dry`, and `unpriced_materials`. With unscaled recipe parts, `ingredient_costs` is empty and `total_cost` is `None`; `cost_per_kg_dry` is available when there is dry weight and at least one price. For a partially priced batch, the numbers cover only priced ingredients.
 
 `studio.library` is a `RecipeLibrary` with `save(recipe, name=...)`, `list()`, `get(name)`, `search(...)`, and `remove(name)`.
 
