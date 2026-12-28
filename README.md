@@ -41,7 +41,6 @@ Inspect reports original names, amounts, base versus additions, and how studio t
 ## Library: keep studio recipes locally
 
 ```bash
-uv run umf library save https://glazy.org/recipes/3262 --name "Leach celadon"
 uv run umf library save glaze.txt --name "Clear Base" --cone 6 --atmosphere oxidation \
   --surface glossy --transparency transparent --tag clear --tag tested --notes "Tested on stoneware"
 uv run umf library list
@@ -51,7 +50,7 @@ uv run umf library search --stull glossy --min-coe 50 --max-coe 80 --min-ratio 6
 uv run umf library remove "Clear Base"
 ```
 
-The library stores source recipes as JSON under `<state_dir>/recipes/`. It uses the same studio selection as the other commands (`umf --studio DIR library …` or `UMF_STATE_DIR`). `save` accepts Glazy and Digitalfire URLs, text/CSV recipe files, and saved recipe JSON. It uses the imported recipe name unless overridden. Saving under the same name replaces that entry; name lookup is case-insensitive. Metadata options override individual fields, and repeatable `--tag` adds tags to any imported tags.
+The library stores source recipes as JSON under `<state_dir>/recipes/`. It uses the same studio selection as the other commands (`umf --studio DIR library …` or `UMF_STATE_DIR`). `save` accepts the same recipe URLs and files as `inspect`. It uses the imported recipe name unless overridden. Saving under the same name replaces that entry; name lookup is case-insensitive. Metadata options override individual fields, and repeatable `--tag` adds tags to any imported tags.
 
 Search combines filters with AND, including repeated tags. Text matching is case-insensitive. Cone ranges match the stored range, e.g. `--cone 5-6`, and material filters match an original ingredient name in the base or additions. Chemistry filters use the source dry base and studio aliases, not studio stock. Numeric bounds are inclusive: COE is in 10⁻⁷/°C and ratio means molar SiO2:Al2O3. Chemistry searches omit recipes with unresolved base ingredients and recipes whose requested numeric metric is undefined.
 

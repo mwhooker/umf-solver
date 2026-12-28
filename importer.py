@@ -377,7 +377,7 @@ class _GlazyPageParser(HTMLParser):
                     for field, badge in firing.groupdict().items():
                         if badge:
                             self.add_metadata(field, badge)
-                elif tag == "p" and {"surface", "transparency"} & self.metadata.keys():
+                elif tag == "p":
                     self.description.append(value)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:

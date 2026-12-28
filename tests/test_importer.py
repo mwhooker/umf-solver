@@ -251,6 +251,16 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual((recipe.atmosphere, recipe.surface, recipe.transparency, recipe.tags, recipe.notes),
                          (None, None, None, [], None))
 
+    def test_glazy_recipe_page_keeps_unlabeled_description_without_finish_metadata(self) -> None:
+        html = (
+            "<h1>Test Glaze</h1><p>Apply on <em>stoneware</em>.</p><p>Test two coats.</p>"
+            + GLAZY_BASE_ONLY_FIXTURE + "<p>Unrelated text after the recipe table.</p>"
+        )
+        with patch("importer._download_text", return_value=html):
+            recipe = Recipe.load(GLAZY_PAGE_URL)
+        self.assertEqual((recipe.surface, recipe.transparency), (None, None))
+        self.assertEqual(recipe.notes, "Apply on stoneware.\n\nTest two coats.")
+
     def test_glazy_recipe_page_reports_missing_or_invalid_ingredients(self) -> None:
         for html, message in (
             ("<title>Unavailable</title><table><tr><th>Oxide</th><th>Amount</th></tr></table>", "No recipe table"),
