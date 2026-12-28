@@ -1,9 +1,14 @@
+import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from http.client import IncompleteRead
+from io import StringIO
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from unittest.mock import DEFAULT, patch
 
-from unittest.mock import patch
-
+from cli import main
 from umf import Recipe, RecipeImportError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +48,65 @@ Added
 1 Red Iron Oxide
 """
 
+GLAZY_API_URL = "https://api.glazy.org/api/recipes/3262"
+GLAZY_PAGE_URL = "https://glazy.org/recipes/3262"
+GLAZY_PAGE_FIXTURE = """<!doctype html>
+<html lang="en">
+<head><title>Leach 4321 +1% Red Iron Oxide | Glazy</title></head>
+<body>
+<main>
+  <h1>Leach 4321 +1% Red Iron <span>Oxide</span></h1>
+  <section>
+    <h2>Recipe</h2>
+    <table>
+      <thead><tr><th scope="col">Material</th><th scope="col">Amount</th></tr></thead>
+      <tbody>
+        <tr><td><a href="/materials/1">Potash Feldspar (Zheng Yi SK7)</a></td><td>40.00</td></tr>
+        <tr><td><a href="/materials/2">Silica</a></td><td>30.00</td></tr>
+        <tr><td><a href="/materials/3">Whiting</a></td><td>20.00</td></tr>
+        <tr><td><a href="/materials/4">Kaolin</a></td><td>10.00</td></tr>
+        <tr><th>Total Base</th><td>100.00</td></tr>
+        <tr><td><a href="/materials/5">Red Iron Oxide</a></td><td>1.00</td></tr>
+      </tbody>
+      <tfoot><tr><th>Total</th><td>101.00</td></tr></tfoot>
+    </table>
+  </section>
+  <section><h2>Analysis</h2>
+    <table><thead><tr><th>Oxide</th><th>Amount</th></tr></thead>
+    <tr><td>SiO<sub>2</sub></td><td>4.0</td></tr></table>
+  </section>
+</main>
+</body>
+</html>
+"""
+
+GLAZY_BASE_ONLY_FIXTURE = """<!doctype html>
+<title>Clear Base &amp; Test | Glazy</title>
+<table>
+  <thead><tr><th>Material</th><th>Amount</th></tr></thead>
+  <tbody>
+    <tr><td><a href="/materials/2">Silica</a></td><td>75.00</td></tr>
+    <tr><td><a href="/materials/3">Whiting</a></td><td>25.00</td></tr>
+  </tbody>
+  <tfoot><tr><th>Total</th><td>100.00</td></tr></tfoot>
+</table>
+"""
+
+GLAZY_API_FIXTURE = {
+    "data": {
+        "id": 3262,
+        "name": "  Leach 4321  Celadon ",
+        "fromOrtonConeName": "10",
+        "materialComponents": [
+            {"percentageAmount": "40.0000", "isAdditional": False, "material": {"name": "Custer Feldspar"}},
+            {"percentageAmount": "30.0000", "isAdditional": False, "material": {"name": "Silica"}},
+            {"percentageAmount": "20.0000", "isAdditional": False, "material": {"name": "Whiting"}},
+            {"percentageAmount": "10.0000", "isAdditional": False, "material": {"name": "EPK"}},
+            {"percentageAmount": "1.0000", "isAdditional": True, "material": {"name": "Red Iron Oxide"}},
+        ],
+    },
+}
+
 UNTITLED_TEXT_FIXTURE = """Soda Ash\t17.27
 Kona F-4 Feldspar\t9.82
 Nepheline Syenite\t40.91
@@ -72,6 +136,171 @@ class ImporterTests(unittest.TestCase):
         download.assert_called_once_with(url)
         self.assertEqual(recipe.source, url)
         self.assertTrue(recipe.base_lines)
+
+    def test_glazy_recipe_page_accepts_json_and_preserves_source_recipe(self) -> None:
+        for url in ("https://glazy.org/recipes/3262", "http://www.glazy.org/recipes/3262/?view=recipe#materials"):
+            with self.subTest(url=url):
+                with patch("importer._download_text", return_value=json.dumps(GLAZY_API_FIXTURE)) as download:
+                    recipe = Recipe.load(url)
+                download.assert_called_once_with(GLAZY_PAGE_URL)
+                self.assertEqual((recipe.name, recipe.provider, recipe.source), ("Leach 4321 Celadon", "glazy", url))
+                self.assertEqual(
+                    [(line.original_name, line.amount, line.role, line.provider, line.order) for line in recipe.lines],
+                    [
+                        ("Custer Feldspar", 40.0, "base", "glazy", 0),
+                        ("Silica", 30.0, "base", "glazy", 1),
+                        ("Whiting", 20.0, "base", "glazy", 2),
+                        ("EPK", 10.0, "base", "glazy", 3),
+                        ("Red Iron Oxide", 1.0, "addition", "glazy", 4),
+                    ],
+                )
+
+    def test_glazy_recipe_page_uses_rendered_table_and_preserves_roles(self) -> None:
+        url = "http://www.glazy.org/recipes/3262/?view=recipe#materials"
+        with patch("importer._download_text", return_value=GLAZY_PAGE_FIXTURE) as download:
+            recipe = Recipe.load(url)
+        download.assert_called_once_with(GLAZY_PAGE_URL)
+        self.assertEqual((recipe.name, recipe.provider, recipe.source), ("Leach 4321 +1% Red Iron Oxide", "glazy", url))
+        self.assertEqual(
+            [(line.original_name, line.amount, line.role, line.provider, line.order) for line in recipe.lines],
+            [
+                ("Potash Feldspar (Zheng Yi SK7)", 40.0, "base", "glazy", 0),
+                ("Silica", 30.0, "base", "glazy", 1),
+                ("Whiting", 20.0, "base", "glazy", 2),
+                ("Kaolin", 10.0, "base", "glazy", 3),
+                ("Red Iron Oxide", 1.0, "addition", "glazy", 4),
+            ],
+        )
+
+    def test_glazy_recipe_page_without_additions_or_heading(self) -> None:
+        url = "https://glazy.org/recipes/100"
+        for html, title in (
+            (GLAZY_BASE_ONLY_FIXTURE, "Clear Base & Test"),
+            (GLAZY_BASE_ONLY_FIXTURE.replace("<title>Clear Base &amp; Test | Glazy</title>", ""), "Glazy Recipe 100"),
+        ):
+            with self.subTest(title=title):
+                with patch("importer._download_text", return_value=html):
+                    recipe = Recipe.load(url)
+                self.assertEqual(recipe.name, title)
+                self.assertEqual([(line.original_name, line.amount) for line in recipe.base_lines], [
+                    ("Silica", 75.0), ("Whiting", 25.0),
+                ])
+                self.assertEqual(recipe.addition_lines, [])
+
+    def test_glazy_recipe_page_reports_missing_or_invalid_ingredients(self) -> None:
+        for html, message in (
+            ("<title>Unavailable</title><table><tr><th>Oxide</th><th>Amount</th></tr></table>", "No recipe table"),
+            (GLAZY_BASE_ONLY_FIXTURE.replace("<tbody>", "<!--").replace("</tbody>", "-->"), "No recipe ingredients"),
+            (GLAZY_BASE_ONLY_FIXTURE.replace(">Silica<", "><"), "Missing material name"),
+            (GLAZY_BASE_ONLY_FIXTURE.replace("75.00", "not a number"), "Invalid ingredient amount.*Silica"),
+            (GLAZY_BASE_ONLY_FIXTURE.replace("75.00", "NaN"), "Invalid ingredient amount.*Silica"),
+            (GLAZY_BASE_ONLY_FIXTURE.replace("75.00", "0"), "Invalid ingredient amount.*Silica"),
+        ):
+            with self.subTest(message=message):
+                with patch("importer._download_text", return_value=html):
+                    with self.assertRaisesRegex(RecipeImportError, message):
+                        Recipe.load(GLAZY_PAGE_URL)
+
+    def test_retired_glazy_api_falls_back_to_page_and_preserves_original_url(self) -> None:
+        failure = HTTPError(GLAZY_API_URL, 404, "Not Found", None, None)
+        with patch("importer.urllib.request.urlopen", side_effect=[failure, DEFAULT]) as download:
+            response = download.return_value.__enter__.return_value
+            response.headers.get_content_charset.return_value = "utf-8"
+            response.read.return_value = GLAZY_PAGE_FIXTURE.encode("utf-8")
+            recipe = Recipe.load(GLAZY_API_URL)
+        self.assertEqual([entry.args[0].full_url for entry in download.call_args_list], [GLAZY_API_URL, GLAZY_PAGE_URL])
+        self.assertEqual(recipe.source, GLAZY_API_URL)
+        self.assertEqual(recipe.name, "Leach 4321 +1% Red Iron Oxide")
+        self.assertEqual([line.original_name for line in recipe.addition_lines], ["Red Iron Oxide"])
+
+    def test_glazy_api_url_fetches_directly_and_accepts_unwrapped_payload(self) -> None:
+        for url in (GLAZY_API_URL, "http://api.glazy.org/api/recipes/3262/?view=recipe#materials"):
+            with self.subTest(url=url):
+                data = {**GLAZY_API_FIXTURE["data"], "name": "  "}
+                with patch("importer._download_text", return_value=json.dumps(data)) as download:
+                    recipe = Recipe.load(url)
+                download.assert_called_once_with(url)
+                self.assertEqual((recipe.name, recipe.provider, recipe.source), ("Glazy Recipe 3262", "glazy", url))
+                self.assertEqual(len(recipe.base_lines), 4)
+                self.assertEqual([line.original_name for line in recipe.addition_lines], ["Red Iron Oxide"])
+
+    def test_glazy_api_accepts_alternate_ingredient_fields(self) -> None:
+        for key in ("material_components", "recipeComponents", "components"):
+            with self.subTest(key=key):
+                payload = {key: [
+                    {"materialName": " Silica ", "percentage_amount": 100, "is_additional": "0"},
+                    {"name": "Red Iron Oxide", "amount": "1.25", "is_additional": "1"},
+                ]}
+                with patch("importer._download_text", return_value=json.dumps(payload)):
+                    recipe = Recipe.load(GLAZY_API_URL)
+                self.assertEqual(
+                    [(line.original_name, line.amount, line.role) for line in recipe.lines],
+                    [("Silica", 100.0, "base"), ("Red Iron Oxide", 1.25, "addition")],
+                )
+
+    def test_cli_inspect_and_batch_glazy_url(self) -> None:
+        url = GLAZY_PAGE_URL
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cli = ["--studio", tmpdir]
+            with redirect_stdout(StringIO()):
+                for material in ("Custer", "Flint", "Whiting", "EPK", "Iron Oxide, Red"):
+                    self.assertEqual(main([*cli, "studio", "add", material]), 0)
+                self.assertEqual(main([*cli, "studio", "alias", "Potash Feldspar (Zheng Yi SK7)", "Custer"]), 0)
+                self.assertEqual(main([*cli, "studio", "alias", "Kaolin", "EPK"]), 0)
+            with patch("importer._download_text", return_value=GLAZY_PAGE_FIXTURE) as download:
+                inspect_out = StringIO()
+                with redirect_stdout(inspect_out):
+                    self.assertEqual(main([*cli, "inspect", url]), 0)
+                download.assert_called_once_with(GLAZY_PAGE_URL)
+                download.reset_mock()
+                batch_out = StringIO()
+                with redirect_stdout(batch_out):
+                    self.assertEqual(main([*cli, "batch", url]), 0)
+                download.assert_called_once_with(GLAZY_PAGE_URL)
+
+        self.assertIn(f"Imported recipe from: {url}", inspect_out.getvalue())
+        self.assertIn("Name: Leach 4321 +1% Red Iron Oxide", inspect_out.getvalue())
+        self.assertIn("[addition] Red Iron Oxide: 1", inspect_out.getvalue())
+        self.assertIn(f"Solved studio recipe from: {url}", batch_out.getvalue())
+        self.assertIn("Name: Leach 4321 +1% Red Iron Oxide", batch_out.getvalue())
+        self.assertRegex(batch_out.getvalue(), r"addition\s+Iron Oxide, Red\s+1\.00")
+
+    def test_glazy_invalid_api_responses_raise_import_error(self) -> None:
+        for response, error in (
+            ("<html>Unavailable</html>", "Invalid Glazy JSON"),
+            ("[]", "Invalid Glazy recipe response"),
+            ('{"data":null}', "Invalid Glazy recipe response"),
+            ('{"message":"Recipe not found"}', "Recipe not found"),
+            ('{"error":{"message":"Recipe is private","status_code":404}}', "Recipe is private"),
+            ('{"data":{"name":"Empty recipe"}}', "No recipe ingredients"),
+            ('{"data":{"materialComponents":[]}}', "No recipe ingredients"),
+            ('{"data":{"materialComponents":[null]}}', "Invalid Glazy ingredient 1"),
+            ('{"data":{"materialComponents":[{"material":{},"percentageAmount":"10"}]}}', "Missing material name"),
+        ):
+            with self.subTest(response=response):
+                with patch("importer._download_text", return_value=response):
+                    with self.assertRaisesRegex(RecipeImportError, error):
+                        Recipe.load(GLAZY_API_URL)
+
+    def test_glazy_invalid_amounts_raise_import_error(self) -> None:
+        for amount in (None, True, "not a number", "NaN", "1e9999", "0", -1):
+            with self.subTest(amount=amount):
+                response = json.dumps({"data": {"materialComponents": [
+                    {"material": {"name": "Silica"}, "percentageAmount": amount},
+                ]}})
+                with patch("importer._download_text", return_value=response):
+                    with self.assertRaisesRegex(RecipeImportError, "Invalid ingredient amount.*Silica"):
+                        Recipe.load(GLAZY_API_URL)
+
+    def test_glazy_fetch_failures_raise_import_error_and_cli_reports_them(self) -> None:
+        for failure in (URLError("offline"), HTTPError(GLAZY_API_URL, 503, "Unavailable", None, None), IncompleteRead(b"")):
+            with self.subTest(failure=failure), patch("importer.urllib.request.urlopen", side_effect=failure):
+                with self.assertRaisesRegex(RecipeImportError, "Failed to fetch") as error:
+                    Recipe.load(GLAZY_API_URL)
+                self.assertIs(error.exception.__cause__, failure)
+                with tempfile.TemporaryDirectory() as tmpdir, redirect_stderr(StringIO()) as stderr:
+                    self.assertEqual(main(["--studio", tmpdir, "inspect", GLAZY_API_URL]), 2)
+                    self.assertIn(f"ERROR: Failed to fetch {GLAZY_API_URL}", stderr.getvalue())
 
     def test_missing_empty_or_malformed_sources_raise_import_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
