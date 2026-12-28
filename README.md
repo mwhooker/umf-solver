@@ -26,6 +26,36 @@ uv run umf studio alias --remove "Potash Feldspar"
 
 Use a canonical DB name to add it directly, or give your stock its own label. A solution or blend lists its active material fractions; any remainder (such as water) contributes weight but not modeled oxides. Generic concepts such as `Potash Feldspar` stay ambiguous until you confirm a material with an alias.
 
+### Custom material analyses
+
+Use a local analysis for a clay or ash that is not in the bundled database, or use the name of a built-in material to override its analysis for this studio only. Analyses are saved in `<state_dir>/custom_materials.json` and used automatically for UMF, glaze metrics, and solving. Adding an analysis does not stock the material; use `studio add` to make it available for batching.
+
+```bash
+uv run umf studio material add "Local Wood Ash" --oxide CaO=42.0 --oxide SiO2=15.0 --oxide K2O=6.5 --loi 28.0
+uv run umf studio material list
+uv run umf studio material show "Local Wood Ash"
+uv run umf studio add "Local Wood Ash"
+uv run umf studio remove "Local Wood Ash"
+uv run umf studio material remove "Local Wood Ash"
+```
+
+Use `--notes` to record details such as the supplier or lot. To import, use `uv run umf studio material add "Local Clay" --file analysis.json` (or `analysis.csv`). JSON contains an `oxides` object and optional `loi` and `notes` fields, for example:
+
+```json
+{"oxides": {"SiO2": 55, "Al2O3": 30}, "loi": 12, "notes": "Sample from upper seam"}
+```
+
+CSV uses one oxide per row with an optional `LOI` row:
+
+```csv
+oxide,wt_percent
+SiO2,55
+Al2O3,30
+LOI,12
+```
+
+`--loi` and `--notes` can override file values. Enter oxide names from the database (case-insensitive) and non-negative weight percentages; at least one oxide must be positive, and the oxides plus any explicit LOI cannot exceed 100%. Values are not renormalized. Omitted oxides contribute zero, including when overriding a built-in analysis. If no LOI is set, it is estimated from the missing weight. To replace a saved analysis, remove it and add the new one. Removing an override restores the built-in analysis; before removing a new custom material, remove or update inventory entries and aliases that reference it.
+
 ## Inspect: understand a source recipe
 
 ```bash
@@ -119,7 +149,7 @@ Compare accepts two or more sources in the same formats as `inspect`. It shows i
 - **SiO2:Al2O3** and **R2O:RO** are molar ratios. R2O sums Li2O, Na2O and K2O; RO sums MgO, CaO, SrO, BaO and ZnO. A zero or near-zero denominator gives `nan` (undefined).
 - **Seger groups:** The bundled database includes P2O5, ZrO2, SnO2, CoO, CuO, MnO, NiO and Cr2O3. The summary includes P2O5 and the opacifiers ZrO2 and SnO2 in the RO2 (glass former/opacifier) group and the five colorant oxides in Other. They do not count toward flux unity. This keeps the solver's existing flux set rather than adopting broader traditional or extended groups.
 - **Stull region:** Uses flux-normalized SiO2 (x) and Al2O3 (y) in the [Stull overlay](https://derekphilipau.github.io/ceramic-chemistry-visualization/charts/) to report matte, satin (semi-matte), glossy, or unmelted (unfused or under-fired). The separate crazing region can overlap these surfaces. Metrics report `undefined` for missing or non-finite coordinates, zero flux, or points outside the chart (SiO2 0.6–7.2, Al2O3 0.08–1.0). The chart is a guide for a cone 11 glaze with 0.3 K2O and 0.7 CaO in unity, not a guarantee of finish, firing temperature, or clay-body fit.
-- **Loss on ignition (LOI, %):** `sum(dry_amount * material_LOI) / sum(dry_amount)`, where `material_LOI = max(0, 100 - sum(modeled oxide wt%))`. The bundled `umf_data/data.csv` has no explicit LOI column. Its `Total` usually matches the oxide sum, but is blank for Rutile and differs by 0.01 for two other materials, so the calculation uses the oxide columns directly (blank entries contribute zero). Totals above 100% contribute zero LOI. This is a mass-deficit estimate; any unreported oxides also look like loss.
+- **Loss on ignition (LOI, %):** `sum(dry_amount * material_LOI) / sum(dry_amount)`. A custom analysis can specify `material_LOI` directly; otherwise it is estimated as `max(0, 100 - sum(modeled oxide wt%))`. The bundled `umf_data/data.csv` has no explicit LOI column. Its `Total` usually matches the oxide sum, but is blank for Rutile and differs by 0.01 for two other materials, so the estimate uses the oxide columns directly (blank entries contribute zero). Totals above 100% contribute zero estimated LOI. Any unreported oxides also look like loss in this estimate.
 - **Coefficient of expansion (COE, in units of 10⁻⁷ per degree Celsius, displayed as `x 10^-7/C`):** linear fired-glaze estimate using [Ron Roy's supplemented English & Turner factors](https://www.brackers.com/wp-content/uploads/2013/04/2013-glaze-course-book-2.pdf). Normalize the fired oxide weights to 100 wt%, multiply each oxide's percentage by its factor, sum the products, then divide by 10 to convert the table's 10⁻⁸/°C to 10⁻⁷/°C. COE is undefined if there are no fired oxides or a present oxide has no factor. The source table cautions that its negative B2O3 factor is for glazes below 15 wt% B2O3. Use COE to compare glazes, not as a substitute for measuring expansion or testing glaze fit.
 
 The database uses representative analyses, not supplier specifications. For example, [Bone Ash](https://digitalfire.com/material/bone+ash) is modeled as 55.82% CaO and 42.39% P2O5, [Zircopax](https://digitalfire.com/material/zircopax) as 32.79% SiO2 and 67.21% ZrO2, and manganese dioxide as its MnO weight equivalent. The COE model has Roy factors for P2O5, ZrO2 and SnO2; it does not substitute Roy's MnO2 factor for MnO or guess factors for the other new colorant oxides.
@@ -146,6 +176,8 @@ except UmfError as exc:
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
 
 `studio.library` is a `RecipeLibrary` with `save(recipe, name=...)`, `list()`, `get(name)`, `search(...)`, and `remove(name)`.
+
+Use `studio.add_custom_material(name, oxides, loi=None, notes="")` to save a custom analysis, where `oxides` maps oxide names to weight percentages. `studio.get_custom_material(name)` returns the saved analysis or `None`; `studio.list_custom_materials()` lists the analyses; `studio.remove_custom_material(name)` returns whether an analysis was removed. Pass `save=False` to add or remove in memory only, or call `studio.save()` to persist those changes later.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
 

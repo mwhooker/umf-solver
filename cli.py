@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import math
 import sys
 from pathlib import Path
@@ -14,6 +16,7 @@ from formatting import (
     format_aliases,
     format_batch,
     format_blend,
+    format_custom_material,
     format_inspection,
     format_library,
     format_oxide_analysis_table,
@@ -66,6 +69,104 @@ def _check(studio: Studio, _args: argparse.Namespace) -> None:
     print(f"Studio: {studio.state_dir}")
     print(f"  stocked:   {len(studio.inventory.items)}")
     print(f"  aliases:   {len(studio.mappings.items)}")
+    print(f"  custom analyses: {len(studio.list_custom_materials())}")
+
+
+def _parse_custom_oxide_flags(values: list[str]) -> dict[str, float]:
+    oxides = {}
+    for raw in values:
+        name, sep, value = raw.partition("=")
+        key = name.strip().casefold()
+        if not sep or not key or not value.strip():
+            raise ValidationError(f"Invalid oxide '{raw}'. Use --oxide OXIDE=WT%.")
+        if key in oxides:
+            raise ValidationError(f"Duplicate oxide: {name.strip()}")
+        try:
+            oxides[key] = float(value)
+        except ValueError as exc:
+            raise ValidationError(f"Invalid weight percentage for {name.strip()}: {value}") from exc
+    return oxides
+
+
+def _read_custom_analysis(path: Path) -> dict:
+    try:
+        if path.suffix.lower() == ".json":
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict) or "oxides" not in data or data.keys() - {"oxides", "loi", "notes"}:
+                raise ValidationError("Expected a JSON object with oxides and optional loi and notes.")
+            return data
+        if path.suffix.lower() == ".csv":
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                rows = csv.reader(stream, strict=True)
+                header = next(rows, [])
+                if [value.strip().lower() for value in header] != ["oxide", "wt_percent"]:
+                    raise ValidationError("Expected CSV columns oxide,wt_percent.")
+                values = {}
+                for row in rows:
+                    if not row:
+                        continue
+                    if len(row) != 2:
+                        raise ValidationError(f"Expected an oxide and weight percentage on CSV line {rows.line_num}.")
+                    name, value = row
+                    key = name.strip().casefold()
+                    if key in values:
+                        raise ValidationError(f"Duplicate oxide: {name.strip()}")
+                    values[key] = value
+                loi = values.pop("loi", None)
+                return {"oxides": values, "loi": loi}
+        raise ValidationError("Analysis file must be JSON or CSV.")
+    except (OSError, ValueError, csv.Error, ValidationError) as exc:
+        raise ValidationError(f"Cannot read custom analysis at {path}: {exc}") from exc
+
+
+def _material_add(studio: Studio, args: argparse.Namespace) -> None:
+    analysis = _read_custom_analysis(args.file) if args.file else {"oxides": _parse_custom_oxide_flags(args.oxide)}
+    if args.loi is not None:
+        analysis["loi"] = args.loi
+    if args.notes is not None:
+        analysis["notes"] = args.notes
+    item = studio.add_custom_material(args.name, **analysis)
+    print(f"Added custom material: {item.name}")
+
+
+def _material_list(studio: Studio, _args: argparse.Namespace) -> None:
+    print("Custom materials:")
+    for name in [item.name for item in studio.list_custom_materials()] or ["(none)"]:
+        print(f"  {name}")
+
+
+def _material_show(studio: Studio, args: argparse.Namespace) -> None:
+    item = studio.get_custom_material(args.name)
+    if item is None:
+        raise ValidationError(f"Custom material not found: {args.name}")
+    print(format_custom_material(item, studio.db.material_loi(item.name)))
+
+
+def _material_remove(studio: Studio, args: argparse.Namespace) -> None:
+    if studio.remove_custom_material(args.name):
+        print(f"Removed custom material: {args.name}")
+    else:
+        print(f"(not a custom material) {args.name}")
+
+
+def _add_material_commands(commands: argparse.ArgumentParser) -> None:
+    actions = commands.add_subparsers(required=True)
+    add = actions.add_parser("add", help="Save a custom material oxide analysis.")
+    add.add_argument("name")
+    source = add.add_mutually_exclusive_group(required=True)
+    source.add_argument("--oxide", action="append", metavar="OXIDE=WT%", help="Set an oxide weight percentage (repeatable).")
+    source.add_argument("--file", "--from-file", type=Path, metavar="PATH", help="Import a JSON or CSV analysis.")
+    add.add_argument("--loi", type=float, help="Set the loss on ignition percentage.")
+    add.add_argument("--notes", help="Set notes about this analysis.")
+    add.set_defaults(func=_material_add)
+
+    actions.add_parser("list", help="List custom analyses.").set_defaults(func=_material_list)
+    show = actions.add_parser("show", help="Show a custom analysis.")
+    show.add_argument("name")
+    show.set_defaults(func=_material_show)
+    remove = actions.add_parser("remove", help="Remove a custom analysis.")
+    remove.add_argument("name")
+    remove.set_defaults(func=_material_remove)
 
 
 def _inspect(studio: Studio, args: argparse.Namespace) -> None:
@@ -306,6 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     actions.add_parser("list").set_defaults(func=_list)
     actions.add_parser("check").set_defaults(func=_check)
+    _add_material_commands(actions.add_parser("material", help="Manage custom material oxide analyses."))
 
     _add_library_commands(commands.add_parser("library", help="Manage saved studio recipes."))
 

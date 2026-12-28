@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -30,8 +31,8 @@ from library import RecipeLibrary
 from ontology import OntologyCatalog, StudioMaterial, StudioRecipeLine
 from recipe import Recipe, SourceRecipeLine
 from solver import solve_base_reformulation, solve_target_umf
-from state import MaterialMappings, StudioInventory
-from utils import normalize
+from state import CustomMaterial, CustomMaterials, MaterialMappings, StudioInventory
+from utils import norm_key, normalize
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -42,6 +43,7 @@ DEFAULT_STATE_DIR = SCRIPT_DIR / ".umf_state"
 DEFAULT_SOLVE_TOLERANCE = 0.25
 INVENTORY_FILENAME = "studio_inventory.json"
 MAPPINGS_FILENAME = "material_mappings.json"
+CUSTOM_MATERIALS_FILENAME = "custom_materials.json"
 
 
 @dataclass
@@ -60,9 +62,13 @@ class Studio:
     catalog: OntologyCatalog
     inventory: StudioInventory
     mappings: MaterialMappings
+    custom_materials: CustomMaterials = field(default_factory=CustomMaterials)
+    _base_db: OxideDB = field(init=False, repr=False)
     resolver: IngredientResolver = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self._base_db = self.db
+        self.db = self._db_with_custom_materials(self.custom_materials)
         self.resolver = IngredientResolver(self.db, self.catalog, self.inventory, self.mappings)
 
     @classmethod
@@ -82,9 +88,10 @@ class Studio:
         try:
             inventory = StudioInventory.load(directory / INVENTORY_FILENAME)
             mappings = MaterialMappings.load(directory / MAPPINGS_FILENAME)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            custom_materials = CustomMaterials.load(directory / CUSTOM_MATERIALS_FILENAME, db)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, ValidationError) as exc:
             raise ValidationError(f"Cannot load studio state at {directory}: {exc}") from exc
-        return cls(directory, db, catalog, inventory, mappings)
+        return cls(directory, db, catalog, inventory, mappings, custom_materials)
 
     @property
     def inventory_path(self) -> Path:
@@ -95,10 +102,14 @@ class Studio:
         return self.state_dir / MAPPINGS_FILENAME
 
     @property
+    def custom_materials_path(self) -> Path:
+        return self.state_dir / CUSTOM_MATERIALS_FILENAME
+
+    @property
     def library(self) -> RecipeLibrary:
         return RecipeLibrary(self.state_dir, studio=self)
 
-    def _save_state(self, state: StudioInventory | MaterialMappings, path: Path) -> None:
+    def _save_state(self, state: StudioInventory | MaterialMappings | CustomMaterials, path: Path) -> None:
         try:
             state.save(path)
         except OSError as exc:
@@ -107,6 +118,42 @@ class Studio:
     def save(self) -> None:
         self._save_state(self.inventory, self.inventory_path)
         self._save_state(self.mappings, self.mappings_path)
+        self._save_state(self.custom_materials, self.custom_materials_path)
+
+    def _db_with_custom_materials(self, custom: CustomMaterials) -> OxideDB:
+        return self._base_db.with_material_analyses(
+            {item.name: item.oxides for item in custom.items},
+            {item.name: item.loi for item in custom.items if item.loi is not None},
+        )
+
+    def _replace_custom_materials(self, custom: CustomMaterials, save: bool) -> None:
+        db = self._db_with_custom_materials(custom)
+        if save:
+            self._save_state(custom, self.custom_materials_path)
+        self.custom_materials = custom
+        self.db = self.resolver.db = db
+
+    def add_custom_material(
+        self, name: str, oxides: Mapping[str, float], loi: float | None = None, notes: str = "", save: bool = True,
+    ) -> CustomMaterial:
+        custom = CustomMaterials(self.custom_materials.items.copy())
+        item = custom.add(self._base_db, name, oxides, loi, notes)
+        self._replace_custom_materials(custom, save)
+        return item
+
+    def get_custom_material(self, name: str) -> CustomMaterial | None:
+        return self.custom_materials.get(name)
+
+    def list_custom_materials(self) -> list[CustomMaterial]:
+        return sorted(self.custom_materials.items, key=lambda item: norm_key(item.name))
+
+    def remove_custom_material(self, name: str, save: bool = True) -> bool:
+        item = self.get_custom_material(name)
+        if item is None:
+            return False
+        custom = CustomMaterials([entry for entry in self.custom_materials.items if entry is not item])
+        self._replace_custom_materials(custom, save)
+        return True
 
     def add_material(
         self, name: str, material: str | None = None, contains: list[str] | None = None,

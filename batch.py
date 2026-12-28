@@ -418,7 +418,7 @@ def calculate_umf_metrics(db: OxideDB, materials: dict[str, float]) -> UMFMetric
 
 
 def _umf_metrics(db: OxideDB, materials: dict[str, float], moles: dict[str, float]) -> UMFMetrics:
-    # Weight each material's estimated LOI by its share of the dry base.
+    # Weight each material's LOI by its share of the dry base.
     loi = safe_div(
         sum(amount * db.material_loi(mat) for mat, amount in materials.items() if amount),
         sum(materials.values()),
