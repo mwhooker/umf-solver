@@ -38,7 +38,7 @@ class IngredientResolverTests(unittest.TestCase):
     def test_generic_concept_stays_ambiguous_without_mapping(self) -> None:
         resolver = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
 
-        match = resolver.resolve("Potash Feldspar", provider="glazy")
+        match = resolver.resolve("Potash Feldspar", provider="generic")
 
         self.assertEqual(match.status, "ambiguous_concept")
         self.assertEqual(match.matched_concept, "Potash Feldspar")
@@ -49,7 +49,7 @@ class IngredientResolverTests(unittest.TestCase):
         resolver = Studio(ROOT, self.db, self.catalog, StudioInventory(), MaterialMappings())
         resolver.set_alias("Potash Feldspar", "Mahavir", save=False)
 
-        match = resolver.resolve("Potash Feldspar", provider="glazy")
+        match = resolver.resolve("Potash Feldspar", provider="generic")
 
         self.assertEqual(match.status, "mapped_material")
         self.assertEqual(match.matched_material, "Mahavir")
@@ -84,9 +84,9 @@ class IngredientResolverTests(unittest.TestCase):
             with patch.dict(os.environ, {"UMF_STATE_DIR": tmpdir}), redirect_stdout(StringIO()):
                 self.assertEqual(main(["studio", "alias", "Potash Feldspar", "Mahavir"]), 0)
                 studio = Studio.load()
-                match = studio.resolve("Potash Feldspar", provider="glazy")
+                match = studio.resolve("Potash Feldspar", provider="generic")
                 self.assertEqual(main(["--studio", other, "studio", "alias", "Potash Feldspar", "Custer"]), 0)
-                self.assertEqual(Studio.load(other).resolve("Potash Feldspar", provider="glazy").matched_material, "Custer")
+                self.assertEqual(Studio.load(other).resolve("Potash Feldspar", provider="generic").matched_material, "Custer")
                 self.assertEqual(main(["studio", "alias", "--remove", "Potash Feldspar"]), 0)
                 self.assertEqual(Studio.load().mappings.items, [])
 
@@ -112,7 +112,7 @@ class IngredientResolverTests(unittest.TestCase):
 
     def test_cli_inspect_reports_ambiguity_and_saves_unchanged_recipe(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            source = Path(tmpdir) / "glazy.txt"
+            source = Path(tmpdir) / "recipe.txt"
             source.write_text("100 Potash Feldspar\n", encoding="utf-8")
             saved = Path(tmpdir) / "source.json"
             out = StringIO()
