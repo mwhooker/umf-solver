@@ -112,7 +112,13 @@ class StudioInventory:
 
     def save(self, path: Path) -> None:
         ensure_parent(path)
-        data = {"items": [item.__dict__ for item in self.items]}
+        items = []
+        for item in self.items:
+            entry = vars(item).copy()
+            if item.price_per_kg is None:
+                del entry["price_per_kg"]
+            items.append(entry)
+        data = {"items": items}
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     def add(

@@ -19,6 +19,7 @@ from batch import (
     normalize_target_umf,
     parse_batch_quantity,
     parse_scale_target,
+    parse_unit_price,
     parse_water_percent,
     umf_table_rows,
 )
@@ -177,6 +178,15 @@ class Studio:
         if removed and save:
             self._save_state(self.inventory, self.inventory_path)
         return removed
+
+    def set_price(self, name: str, price: str, save: bool = True) -> StudioMaterial:
+        item = self.inventory.find_by_name(name)
+        if item is None:
+            raise ValidationError(f"Studio material not found: {name}")
+        item.price_per_kg = parse_unit_price(price)
+        if save:
+            self._save_state(self.inventory, self.inventory_path)
+        return item
 
     def set_alias(self, source_term: str, material: str, save: bool = True) -> None:
         if not normalize(source_term):
