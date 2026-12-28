@@ -5,13 +5,22 @@ import re
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-from constants import COE_MODEL, COE_UNITS, ENGLISH_TURNER_COE_FACTORS, FLUXES_DEFAULT, R2O_OXIDES
+from constants import (
+    COE_MODEL,
+    COE_UNITS,
+    DEFAULT_POWDER_DENSITY,
+    ENGLISH_TURNER_COE_FACTORS,
+    FLUXES_DEFAULT,
+    GRAMS_PER_UNIT,
+    R2O_OXIDES,
+)
 from db import OxideDB
 from errors import ValidationError
 from ontology import StudioRecipeLine
 from utils import norm_key, normalize
 
 
+WEIGHT_MODES = ("base", "total")
 SEGER_RO = ["MgO", "CaO", "SrO", "BaO", "ZnO"]
 SEGER_R2O3 = ["Al2O3", "B2O3", "Fe2O3"]
 SEGER_RO2 = ["SiO2", "TiO2"]
@@ -64,6 +73,34 @@ class UMFComparison:
         return [row.oxide for row in self.rows if row.error > row.limit + 1e-9]
 
 
+@dataclass(frozen=True)
+class Slurry:
+    """Water batching for a dry batch, in the batch's weight unit (or recipe parts if unscaled)."""
+
+    dry_weight: float
+    water_weight: float
+    stock_liquid_weight: float
+    water_percent: float
+    sg: float
+    powder_density: float
+    unit: str | None
+
+    @property
+    def water_to_add(self) -> float:
+        return max(0.0, self.water_weight - self.stock_liquid_weight)
+
+    @property
+    def total_weight(self) -> float:
+        return self.dry_weight + self.water_weight
+
+    def milliliters(self, weight: float) -> float | None:
+        return None if self.unit is None else weight * GRAMS_PER_UNIT[self.unit]
+
+    @property
+    def volume_ml(self) -> float | None:
+        return self.milliliters(self.dry_weight / self.powder_density + self.water_weight)
+
+
 @dataclass
 class Batch:
     name: str | None
@@ -77,9 +114,51 @@ class Batch:
     anchor_name: str | None = None
     anchor_amount: float | None = None
     anchor_unit: str | None = None
+    weight_mode: str = "base"
+    water_percent: float | None = None
+    sg: float | None = None
+    powder_density: float = DEFAULT_POWDER_DENSITY
 
     def scaled_lines(self) -> list[tuple[StudioRecipeLine, float]]:
-        return scale_recipe_lines(self, self.weight_amount, self.anchor_name, self.anchor_amount)
+        return scale_recipe_lines(self, self.weight_amount, self.anchor_name, self.anchor_amount, self.weight_mode)
+
+    def dry_weight(self) -> float:
+        """Scaled dry weight of base and additions, excluding stock-solution liquid."""
+        return sum(amount * _dry_fraction(line) for line, amount in self.scaled_lines())
+
+    def slurry(self) -> Slurry | None:
+        if self.water_percent is not None and self.sg is not None:
+            raise ValidationError("Use either --water or --sg, not both.")
+        density = self.powder_density
+        if not math.isfinite(density) or density <= 1.0:
+            raise ValidationError("Powder density must be finite and greater than 1.0 (the density of water).")
+        if self.water_percent is None and self.sg is None:
+            return None
+        if self.water_percent is not None and (not math.isfinite(self.water_percent) or self.water_percent <= 0):
+            raise ValidationError("Water percentage must be finite and greater than zero.")
+        water_percent = (
+            self.water_percent if self.sg is None else water_percent_for_sg(self.sg, density)
+        )
+        lines = self.scaled_lines()
+        dry = sum(amount * _dry_fraction(line) for line, amount in lines)
+        if dry <= 0:
+            raise ValidationError("Cannot add water to an empty recipe.")
+        water = dry * water_percent / 100.0
+        stock_liquid = sum(amount for _line, amount in lines) - dry
+        if stock_liquid > water + 1e-9 * dry:
+            raise ValidationError(
+                f"Stock solutions already supply more liquid ({stock_liquid / dry * 100:.6g}% of dry weight) "
+                f"than the requested water ({water_percent:.6g}%)."
+            )
+        return Slurry(
+            dry_weight=dry,
+            water_weight=water,
+            stock_liquid_weight=max(0.0, stock_liquid),
+            water_percent=water_percent,
+            sg=(dry + water) / (dry / density + water),
+            powder_density=density,
+            unit=self.weight_unit or self.anchor_unit,
+        )
 
     def materials(self, role: str = "base") -> dict[str, float]:
         materials: dict[str, float] = {}
@@ -128,11 +207,40 @@ def parse_scale_target(raw: str | None) -> Tuple[str | None, float | None, str |
     return target_name, amount, unit
 
 
+def water_percent_for_sg(sg: float, powder_density: float = DEFAULT_POWDER_DENSITY) -> float:
+    """Water as a percentage of dry weight for a target slurry specific gravity (Brongniart's formula)."""
+    # Brongniart: dry = (SG - 1) * density / (density - 1) * volume, with water = SG * volume - dry.
+    if not math.isfinite(powder_density) or powder_density <= 1.0:
+        raise ValidationError("Powder density must be finite and greater than 1.0 (the density of water).")
+    if not math.isfinite(sg) or not 1.0 < sg < powder_density:
+        raise ValidationError(
+            f"Specific gravity must be greater than 1.0 and less than the powder density ({powder_density:.6g})."
+        )
+    return 100.0 * (powder_density - sg) / (powder_density * (sg - 1.0))
+
+
+def parse_water_percent(raw: str | float | None) -> float | None:
+    if raw is None:
+        return None
+    try:
+        percent = float(raw.strip().removesuffix("%") if isinstance(raw, str) else raw)
+    except ValueError as exc:
+        raise ValidationError(f"Invalid water percentage '{raw}'. Use forms like 70 or 70%.") from exc
+    if not math.isfinite(percent) or percent <= 0:
+        raise ValidationError("Water percentage must be finite and greater than zero.")
+    return percent
+
+
+def _dry_fraction(line: StudioRecipeLine) -> float:
+    return min(1.0, sum(line.contributions.values()))
+
+
 def scale_recipe_lines(
     batch: Batch,
     batch_amount: float | None,
     scale_target_name: str | None = None,
     scale_target_amount: float | None = None,
+    weight_mode: str = "base",
 ) -> List[Tuple[StudioRecipeLine, float]]:
     if batch_amount is not None and scale_target_name is not None:
         raise ValidationError("Use either --weight or --anchor, not both.")
@@ -157,10 +265,14 @@ def scale_recipe_lines(
 
     if not math.isfinite(batch_amount) or batch_amount <= 0:
         raise ValidationError("Batch quantity must be finite and greater than zero.")
-    total_parts = sum(line.amount for line in batch.lines)
-    if total_parts <= 0:
-        raise ValidationError("Cannot scale an empty recipe.")
-    scale = batch_amount / total_parts
+    if weight_mode not in WEIGHT_MODES:
+        raise ValidationError(f"Unsupported weight mode: {weight_mode}. Use base or total.")
+    dry_parts = sum(
+        line.amount * _dry_fraction(line) for line in batch.lines if weight_mode == "total" or line.role == "base"
+    )
+    if dry_parts <= 0:
+        raise ValidationError(f"Cannot scale a recipe with no {'' if weight_mode == 'total' else 'base '}ingredients.")
+    scale = batch_amount / dry_parts
     return [(line, line.amount * scale) for line in batch.lines]
 
 

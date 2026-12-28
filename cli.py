@@ -4,7 +4,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from batch import umf_table_rows
+from batch import WEIGHT_MODES, umf_table_rows
+from constants import DEFAULT_POWDER_DENSITY
 from errors import UmfError, ValidationError
 from formatting import (
     describe_studio_material,
@@ -76,7 +77,8 @@ def _inspect(studio: Studio, args: argparse.Namespace) -> None:
 def _batch(studio: Studio, args: argparse.Namespace) -> None:
     batch = studio.make_batch(
         args.source, strict=args.strict, swaps=args.swap, weight=args.weight, anchor=args.anchor,
-        max_materials=args.max_materials, tolerance=args.tolerance,
+        max_materials=args.max_materials, tolerance=args.tolerance, weight_mode=args.weight_mode,
+        water=args.water, sg=args.sg, powder_density=args.powder_density,
     )
     output = [format_batch(batch)]
     if batch.umf_comparison is not None and (not args.strict or args.umf):
@@ -130,6 +132,17 @@ def build_parser() -> argparse.ArgumentParser:
     scaling = batch.add_mutually_exclusive_group()
     scaling.add_argument("--weight", metavar="QUANTITY")
     scaling.add_argument("--anchor", metavar="NAME=QUANTITY")
+    batch.add_argument(
+        "--weight-mode", choices=WEIGHT_MODES, default="base",
+        help="What --weight measures: the dry base, with additions extra, or all dry ingredients (default: %(default)s).",
+    )
+    liquid = batch.add_mutually_exclusive_group()
+    liquid.add_argument("--water", metavar="PERCENT", help="Water as a percentage of dry weight, e.g. 70 or 70%%.")
+    liquid.add_argument("--sg", type=float, help="Target slurry specific gravity, e.g. 1.48.")
+    batch.add_argument(
+        "--powder-density", type=float, default=DEFAULT_POWDER_DENSITY,
+        help="Dry powder density in g/cm³ for specific gravity and volume (default: %(default)s).",
+    )
     batch.add_argument("--max-materials", type=int, default=6)
     batch.add_argument(
         "--tolerance", type=float, default=DEFAULT_SOLVE_TOLERANCE,

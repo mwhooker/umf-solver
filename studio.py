@@ -6,8 +6,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from batch import Batch, UMFMetrics, calculate_umf_metrics, compare_base_umf, parse_batch_quantity, parse_scale_target, umf_table_rows
-from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
+from batch import (
+    WEIGHT_MODES,
+    Batch,
+    UMFMetrics,
+    calculate_umf_metrics,
+    compare_base_umf,
+    parse_batch_quantity,
+    parse_scale_target,
+    parse_water_percent,
+    umf_table_rows,
+)
+from constants import DEFAULT_POWDER_DENSITY, DEFAULT_TARGETS, FLUXES_DEFAULT
 from db import OxideDB
 from errors import DatabaseError, ResolutionError, SolverError, ValidationError
 from formatting import format_umf_comparison
@@ -188,11 +198,18 @@ class Studio:
         anchor: str | None = None,
         max_materials: int = 6,
         tolerance: float = DEFAULT_SOLVE_TOLERANCE,
+        weight_mode: str = "base",
+        water: str | float | None = None,
+        sg: float | None = None,
+        powder_density: float = DEFAULT_POWDER_DENSITY,
     ) -> Batch:
         if weight is not None and anchor is not None:
             raise ValidationError("Use either --weight or --anchor, not both.")
         if not math.isfinite(tolerance) or tolerance < 0.0:
             raise ValidationError("Solve tolerance must be a finite, non-negative number.")
+        if weight_mode not in WEIGHT_MODES:
+            raise ValidationError(f"Unsupported weight mode: {weight_mode}. Use base or total.")
+        water_percent = parse_water_percent(water)
         weight_amount, weight_unit = parse_batch_quantity(weight)
         anchor_name, anchor_amount, anchor_unit = parse_scale_target(anchor)
         recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
@@ -215,8 +232,11 @@ class Studio:
                 )
         batch.weight_amount, batch.weight_unit = weight_amount, weight_unit
         batch.anchor_name, batch.anchor_amount, batch.anchor_unit = anchor_name, anchor_amount, anchor_unit
+        batch.weight_mode, batch.water_percent = weight_mode, water_percent
+        batch.sg, batch.powder_density = sg, powder_density
         if weight is not None or anchor is not None:
             batch.scaled_lines()
+        batch.slurry()
         return batch
 
     def _has_flux(self, materials: dict[str, float]) -> bool:
