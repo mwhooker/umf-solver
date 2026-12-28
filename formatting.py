@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from elastictabstops import Table
 
-from batch import Batch, UMFComparison, UMFMetrics, safe_div, seger_group_sums
+from batch import Batch, Slurry, UMFComparison, UMFMetrics, safe_div, seger_group_sums
 from ingredient_api import ResolutionResult
 from ontology import StudioMaterial
 from state import MaterialMappings
@@ -128,13 +128,36 @@ def format_inspection(inspection: RecipeInspection) -> str:
     return "\n".join(output)
 
 
+def _format_slurry(slurry: Slurry) -> str:
+    unit = slurry.unit or "parts"
+
+    def water(weight: float) -> str:
+        milliliters = slurry.milliliters(weight)
+        volume = "" if milliliters is None else f" ({milliliters:.1f} mL)"
+        return f"{weight:.2f} {unit}{volume}"
+
+    output = [f"Water: {water(slurry.water_weight)}"]
+    if slurry.stock_liquid_weight > 1e-9:
+        output.append(f"  from stock solutions: {water(slurry.stock_liquid_weight)}")
+        output.append(f"  to add: {water(slurry.water_to_add)}")
+    output.append(f"Wet slurry total: {slurry.total_weight:.2f} {unit}")
+    if slurry.volume_ml is not None:
+        output.append(f"Estimated slurry volume: {slurry.volume_ml:.1f} mL")
+    output.extend([
+        f"Effective water: {slurry.water_percent:.2f}% of dry weight",
+        f"Effective SG: {slurry.sg:.3f} (powder density {slurry.powder_density:.6g} g/cm³)",
+    ])
+    return "\n".join(output)
+
+
 def format_batch(batch: Batch) -> str:
     heading = "Rendered studio recipe from" if batch.mode == "strict" else "Solved studio recipe from"
     output = [f"{heading}: {batch.source}"]
     if batch.name:
         output.append(f"Name: {batch.name}")
     if batch.weight_amount is not None and batch.weight_unit is not None:
-        output.append(f"Batch: {batch.weight_amount:.6g} {batch.weight_unit} total")
+        basis = "dry total" if batch.weight_mode == "total" else "dry base (additions extra)"
+        output.append(f"Batch: {batch.weight_amount:.6g} {batch.weight_unit} {basis}")
     if batch.anchor_name is not None and batch.anchor_amount is not None and batch.anchor_unit is not None:
         output.append(f"Scaled on: {batch.anchor_name}={batch.anchor_amount:.6g} {batch.anchor_unit}")
     role_order = {"base": 0, "addition": 1}
@@ -147,6 +170,9 @@ def format_batch(batch: Batch) -> str:
         contributions = ", ".join(f"{name}={fraction:.6g}" for name, fraction in sorted(line.contributions.items()))
         rows.append([line.role, line.name, f"{amount:.2f}", unit, contributions, line.derivation_reason])
     output.extend(["\nStudio recipe:", format_text_table(["role", "name", "amount", "unit", "contributions", "reason"], rows)])
+    output.append(f"\nDry total: {batch.dry_weight():.2f} {unit}")
+    if (slurry := batch.slurry()) is not None:
+        output.append(_format_slurry(slurry))
     return "\n".join(output)
 
 

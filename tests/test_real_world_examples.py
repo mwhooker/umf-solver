@@ -267,6 +267,7 @@ class RealWorldExampleTests(unittest.TestCase):
             ),
             strict=True,
             weight="1060g",
+            weight_mode="total",
         )
 
         scaled = studio_recipe.scaled_lines()

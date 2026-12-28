@@ -4,6 +4,9 @@ FLUXES_DEFAULT = ["Li2O", "Na2O", "K2O", "MgO", "CaO", "SrO", "BaO", "ZnO"]
 R2O_OXIDES = ("Li2O", "Na2O", "K2O")
 DEFAULT_TARGETS = ["SiO2", "Al2O3", "B2O3", "CaO", "R2O"]
 
+DEFAULT_POWDER_DENSITY = 2.6  # g/cm³; water is taken as 1 g/mL
+GRAMS_PER_UNIT = {"g": 1.0, "kg": 1000.0, "oz": 28.349523125, "lb": 453.59237}
+
 COE_MODEL = "English & Turner (supplemented)"
 COE_UNITS = "x 10^-7/C"
 # Linear expansion factors in 10⁻⁸/°C per oxide wt%, including supplemental
