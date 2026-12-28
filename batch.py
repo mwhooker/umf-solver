@@ -48,6 +48,16 @@ UNIT_ALIASES = {
 
 
 @dataclass(frozen=True)
+class OxideAnalysis:
+    """Flux-normalized UMF, fired-oxide percentages, and grams per mole of UMF."""
+
+    umf: dict[str, float]
+    mole_percent: dict[str, float]
+    weight_percent: dict[str, float]
+    formula_weight: float
+
+
+@dataclass(frozen=True)
 class UMFMetrics:
     """Molar glaze ratios, estimated LOI and COE, and Stull chart placement."""
 
@@ -284,12 +294,33 @@ def scale_recipe_lines(
     return [(line, line.amount * scale) for line in batch.lines]
 
 
+def oxide_order(db: OxideDB) -> list[str]:
+    return FLUXES_DEFAULT + [oxide for oxide in db.oxides if oxide not in FLUXES_DEFAULT]
+
+
+def calculate_oxide_analysis(db: OxideDB, materials: dict[str, float]) -> OxideAnalysis:
+    """Calculate oxide analysis for canonical dry-base material amounts."""
+    moles = db.oxide_moles_from_recipe(materials)
+    if not moles:
+        return OxideAnalysis({}, {}, {}, 0.0)
+    umf, _ = db.umf_from_moles(moles, FLUXES_DEFAULT)
+    ordered_umf = {oxide: umf[oxide] for oxide in oxide_order(db) if oxide in umf}
+    weights = {oxide: moles[oxide] * db.mw[oxide] for oxide in ordered_umf}
+    total_moles = sum(moles.values())
+    total_weight = sum(weights.values())
+    return OxideAnalysis(
+        umf=ordered_umf,
+        mole_percent={oxide: 100.0 * moles[oxide] / total_moles for oxide in ordered_umf},
+        weight_percent={oxide: 100.0 * weight / total_weight for oxide, weight in weights.items()},
+        formula_weight=sum(value * db.mw[oxide] for oxide, value in ordered_umf.items()),
+    )
+
+
 def umf_table_rows(db: OxideDB, recipe_db_names: Dict[str, float]) -> Tuple[List[Tuple[str, float, float]], float]:
     moles = db.oxide_moles_from_recipe(recipe_db_names)
     umf, flux_moles = db.umf_from_moles(moles, FLUXES_DEFAULT)
-    oxide_order = list(FLUXES_DEFAULT) + [ox for ox in db.oxides if ox not in FLUXES_DEFAULT]
     rows: List[Tuple[str, float, float]] = []
-    for oxide in oxide_order:
+    for oxide in oxide_order(db):
         if oxide in moles or oxide in umf:
             rows.append((oxide, float(moles.get(oxide, 0.0)), float(umf.get(oxide, 0.0))))
     return rows, flux_moles

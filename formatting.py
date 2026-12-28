@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from elastictabstops import Table
 
-from batch import Batch, Slurry, UMFComparison, UMFMetrics, safe_div, seger_group_sums
+from batch import Batch, OxideAnalysis, Slurry, UMFComparison, UMFMetrics, safe_div, seger_group_sums
 from ingredient_api import ResolutionResult
 from ontology import StudioMaterial
 from state import MaterialMappings
+from utils import norm_key
 
 if TYPE_CHECKING:
     from blends import BlendPoint
+    from recipe import Recipe
     from studio import RecipeInspection, Studio
 
 
@@ -37,25 +40,25 @@ def describe_resolution(match: ResolutionResult) -> str:
     return "; ".join(parts)
 
 
-def _metric_rows(metrics: UMFMetrics) -> list[tuple[str, str]]:
+def _metric_values(metrics: UMFMetrics) -> list[tuple[str, float | str]]:
     stull = metrics.stull_region
     if metrics.stull_notes:
         stull = f"{stull} ({metrics.stull_notes})"
     return [
-        ("SiO2:Al2O3", f"{metrics.sio2_al2o3:.6f}"),
-        ("R2O:RO", f"{metrics.r2o_ro:.6f}"),
-        ("LOI (%)", f"{metrics.loi:.6f}"),
-        (f"COE ({metrics.coe_model}, {metrics.coe_units})", f"{metrics.coe:.6f}"),
+        ("SiO2:Al2O3", metrics.sio2_al2o3),
+        ("R2O:RO", metrics.r2o_ro),
+        ("LOI (%)", metrics.loi),
+        (f"COE ({metrics.coe_model}, {metrics.coe_units})", metrics.coe),
         ("Stull region", stull),
     ]
 
 
-def format_umf_table(
-    heading: str, rows: list[tuple[str, float, float]], flux_moles: float, metrics: UMFMetrics | None = None,
-) -> str:
-    table = [[oxide, f"{moles:.6f}", f"{umf:.6f}"] for oxide, moles, umf in rows]
-    table.append(["FluxTotal", f"{flux_moles:.6f}", ""])
-    groups = seger_group_sums({oxide: value for oxide, _moles, value in rows})
+def _metric_rows(metrics: UMFMetrics) -> list[tuple[str, str]]:
+    return [(name, value if isinstance(value, str) else f"{value:.6f}") for name, value in _metric_values(metrics)]
+
+
+def _format_seger_summary(umf: dict[str, float]) -> list[str]:
+    groups = seger_group_sums(umf)
     flux_total = groups["RO"] + groups["R2O"]
     ratios = {
         "RO/R2O": safe_div(groups["RO"], groups["R2O"]),
@@ -64,16 +67,126 @@ def format_umf_table(
         "RO2/(RO+R2O)": safe_div(groups["RO2"], flux_total),
     }
     groups["Flux"] = flux_total
-    output = [
-        heading,
-        format_text_table(["oxide", "moles", "umf"], table),
+    return [
         "\nSeger groups:",
         format_text_table(["group", "value"], [[name, f"{value:.6f}"] for name, value in groups.items()]),
         "\nFlux ratios:",
         format_text_table(["ratio", "value"], [[name, f"{value:.6f}"] for name, value in ratios.items()]),
     ]
+
+
+def format_umf_table(
+    heading: str, rows: list[tuple[str, float, float]], flux_moles: float, metrics: UMFMetrics | None = None,
+) -> str:
+    table = [[oxide, f"{moles:.6f}", f"{umf:.6f}"] for oxide, moles, umf in rows]
+    table.append(["FluxTotal", f"{flux_moles:.6f}", ""])
+    output = [
+        heading,
+        format_text_table(["oxide", "moles", "umf"], table),
+        *_format_seger_summary({oxide: value for oxide, _moles, value in rows}),
+    ]
     if metrics is not None:
         output.extend(["\nGlaze metrics:", format_text_table(["metric", "value"], [list(row) for row in _metric_rows(metrics)])])
+    return "\n".join(output)
+
+
+def format_oxide_analysis_table(analysis: OxideAnalysis, metrics: UMFMetrics) -> str:
+    heading = "Source oxide analysis (additions excluded):"
+    if not analysis.umf:
+        return f"{heading}\nNo base oxides to analyze."
+    rows = [
+        [oxide, f"{value:.6f}", f"{analysis.mole_percent[oxide]:.6f}", f"{analysis.weight_percent[oxide]:.6f}"]
+        for oxide, value in analysis.umf.items()
+    ]
+    return "\n".join([
+        heading,
+        format_text_table(["Oxide", "UMF", "Mole %", "Weight %"], rows),
+        f"Formula Weight: {analysis.formula_weight:.6f} g/mol",
+        *_format_seger_summary(analysis.umf),
+        "\nGlaze metrics:",
+        format_text_table(["metric", "value"], [list(row) for row in _metric_rows(metrics)]),
+    ])
+
+
+def _comparison_cells(values: list[float], precision: int = 6) -> list[str]:
+    first = values[0]
+    cells = [f"{first:.{precision}f}" if math.isfinite(first) else "—"]
+    for value in values[1:]:
+        delta = value - first
+        if math.isfinite(delta) and round(delta, precision) == 0:
+            delta = 0.0
+        cells.extend([
+            f"{value:.{precision}f}" if math.isfinite(value) else "—",
+            f"{delta:+.{precision}f}" if math.isfinite(delta) else "—",
+        ])
+    return cells
+
+
+def format_recipe_comparison(
+    summaries: list[tuple[Recipe, OxideAnalysis, UMFMetrics]], oxides: list[str], *, include_analysis: bool,
+) -> str:
+    output = ["Recipe comparison:"]
+    columns = ["#1"]
+    ingredient_names: dict[tuple[str, str], str] = {}
+    ingredient_amounts = []
+    for index, (recipe, _, _) in enumerate(summaries, start=1):
+        output.append(f"  #{index}: {recipe.name or recipe.source}")
+        if index > 1:
+            columns.extend([f"#{index}", f"Δ #{index} vs #1"])
+        base_total = sum(line.amount for line in recipe.base_lines)
+        scale = 100 / base_total if base_total > 0 else 1.0
+        amounts: dict[tuple[str, str], float] = {}
+        for line in recipe.lines:
+            key = (line.role, norm_key(line.original_name))
+            ingredient_names.setdefault(key, line.original_name)
+            amounts[key] = amounts.get(key, 0.0) + line.amount * scale
+        ingredient_amounts.append(amounts)
+
+    ingredient_rows = [
+        [key[0], ingredient_names[key], *_comparison_cells([amounts.get(key, 0.0) for amounts in ingredient_amounts], 2)]
+        for key in sorted(ingredient_names, key=lambda key: (key[0] != "base", key[1]))
+    ]
+    output.extend([
+        "\nIngredients (parts per 100 dry base, when present):",
+        format_text_table(["Role", "Ingredient", *columns], ingredient_rows),
+    ])
+
+    analyses = [analysis for _, analysis, _ in summaries]
+    present = [oxide for oxide in oxides if any(oxide in analysis.umf for analysis in analyses)]
+    sections = [("UMF", [analysis.umf for analysis in analyses])]
+    if include_analysis:
+        sections.extend([
+            ("Mole %", [analysis.mole_percent for analysis in analyses]),
+            ("Weight %", [analysis.weight_percent for analysis in analyses]),
+        ])
+    for heading, compositions in sections:
+        rows = [
+            [oxide, *_comparison_cells([values.get(oxide, 0.0) if values else math.nan for values in compositions])]
+            for oxide in present
+        ]
+        output.extend([
+            f"\n{heading} (additions excluded):",
+            format_text_table(["Oxide", *columns], rows) if rows else "No base oxides to analyze.",
+        ])
+
+    metrics = [metrics for _, _, metrics in summaries]
+    metric_rows = []
+    if include_analysis:
+        formula_weights = [analysis.formula_weight if analysis.umf else math.nan for analysis in analyses]
+        metric_rows.append(["Formula Weight (g/mol)", *_comparison_cells(formula_weights)])
+    for column in zip(*(_metric_values(metric) for metric in metrics)):
+        name = column[0][0]
+        values = [value for _, value in column]
+        if name == "Stull region":
+            regions = [metric.stull_region for metric in metrics]
+            cells = [
+                cell for value, region in zip(values[1:], regions[1:])
+                for cell in (str(value), "same" if region == regions[0] else "changed")
+            ]
+            metric_rows.append([name, str(values[0]), *cells])
+        else:
+            metric_rows.append([name, *_comparison_cells([float(value) for value in values])])
+    output.extend(["\nGlaze metrics:", format_text_table(["Metric", *columns], metric_rows)])
     return "\n".join(output)
 
 

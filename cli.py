@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from batch import WEIGHT_MODES, umf_table_rows
+from batch import WEIGHT_MODES, oxide_order, umf_table_rows
 from blends import line_blend, triaxial_blend
 from constants import DEFAULT_POWDER_DENSITY
 from errors import UmfError, ValidationError
@@ -14,10 +14,13 @@ from formatting import (
     format_batch,
     format_blend,
     format_inspection,
+    format_oxide_analysis_table,
+    format_recipe_comparison,
     format_studio,
     format_umf_comparison,
     format_umf_table,
 )
+from recipe import Recipe
 from studio import DEFAULT_SOLVE_TOLERANCE, Studio
 
 
@@ -70,10 +73,19 @@ def _inspect(studio: Studio, args: argparse.Namespace) -> None:
     print(format_inspection(inspection))
     if args.save is not None:
         print(f"\nSaved source recipe: {args.save}")
-    if args.umf:
+    if args.analysis:
+        analysis, metrics = studio.source_analysis_summary(inspection.recipe)
+        print("\n" + format_oxide_analysis_table(analysis, metrics))
+    elif args.umf:
         rows, flux_moles, metrics = studio.source_umf_summary(inspection.recipe)
         if rows is not None and flux_moles is not None:
             print("\n" + format_umf_table("Source UMF (additions excluded):", rows, flux_moles, metrics))
+
+
+def _compare(studio: Studio, args: argparse.Namespace) -> None:
+    recipes = [Recipe.load(source) for source in (args.recipe_a, args.recipe_b, *args.more_recipes)]
+    summaries = [(recipe, *studio.source_analysis_summary(recipe)) for recipe in recipes]
+    print(format_recipe_comparison(summaries, oxide_order(studio.db), include_analysis=args.analysis))
 
 
 def _batch(studio: Studio, args: argparse.Namespace) -> None:
@@ -134,8 +146,16 @@ def build_parser() -> argparse.ArgumentParser:
     inspect = commands.add_parser("inspect", help="Import and inspect a source recipe.")
     inspect.add_argument("source")
     inspect.add_argument("--umf", action="store_true")
+    inspect.add_argument("--analysis", action="store_true", help="Show dry-base UMF, Mole %, and Weight %.")
     inspect.add_argument("--save", type=Path, metavar="PATH")
     inspect.set_defaults(func=_inspect)
+
+    compare = commands.add_parser("compare", help="Compare source recipes side-by-side.")
+    compare.add_argument("recipe_a")
+    compare.add_argument("recipe_b")
+    compare.add_argument("more_recipes", nargs="*", metavar="recipe")
+    compare.add_argument("--analysis", action="store_true", help="Also show Mole %, Weight %, and formula weight.")
+    compare.set_defaults(func=_compare)
 
     batch = commands.add_parser("batch", help="Prepare a weighable batch from a source recipe.")
     batch.add_argument("source")

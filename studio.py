@@ -9,7 +9,9 @@ from typing import Dict, List, Tuple
 from batch import (
     WEIGHT_MODES,
     Batch,
+    OxideAnalysis,
     UMFMetrics,
+    calculate_oxide_analysis,
     calculate_umf_metrics,
     compare_base_umf,
     parse_batch_quantity,
@@ -170,6 +172,10 @@ class Studio:
         else:
             rows, flux_moles = umf_table_rows(self.db, materials)
         return rows, flux_moles, calculate_umf_metrics(self.db, materials)
+
+    def source_analysis_summary(self, recipe: Recipe) -> tuple[OxideAnalysis, UMFMetrics]:
+        materials = self._source_umf_materials(recipe)
+        return calculate_oxide_analysis(self.db, materials), calculate_umf_metrics(self.db, materials)
 
     def _source_umf_materials(self, recipe: Recipe) -> dict[str, float]:
         materials, unresolved = _source_recipe_materials(self._source_resolver(), recipe)
