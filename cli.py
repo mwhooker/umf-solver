@@ -120,7 +120,13 @@ def _library_list(studio: Studio, _args: argparse.Namespace) -> None:
 
 
 def _library_show(studio: Studio, args: argparse.Namespace) -> None:
-    print(format_inspection(studio.inspect(studio.library.get(args.name), include_umf=args.umf)))
+    recipe = studio.library.get(args.name)
+    inspection = studio.inspect(recipe)
+    if args.umf:
+        inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics = (
+            studio.source_umf_summary(recipe, allow_flux_free=True)
+        )
+    print(format_inspection(inspection))
 
 
 def _library_search(studio: Studio, args: argparse.Namespace) -> None:

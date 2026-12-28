@@ -223,6 +223,22 @@ class RecipeLibraryCliTests(unittest.TestCase):
         self.assertEqual((result, output), (2, ""))
         self.assertIn("ERROR: Recipe not in library: Clear Base", error)
 
+    def test_cli_shows_metrics_when_base_umf_is_unavailable(self) -> None:
+        library = Studio.load(self.state).library
+        for role, reason in (("base", "no flux oxides"), ("addition", "no base ingredients")):
+            with self.subTest(role=role):
+                recipe = make_recipe("Tin Test")
+                recipe.lines = [SourceRecipeLine("Tin Oxide", 100, role, "generic", 0)]
+                library.save(recipe)
+                result, output, error = self.run_library("show", "Tin Test", "--umf")
+                self.assertEqual((result, error), (0, ""))
+                self.assertIn(f"[{role}] Tin Oxide: 100", output)
+                self.assertIn(f"Base UMF unavailable ({reason})", output)
+                self.assertIn("Glaze metrics:", output)
+                self.assertIn("Stull region", output)
+                if role == "base":
+                    self.assertIn("36.500000", output)
+
     def test_cli_saves_url_and_saved_recipe_sources(self) -> None:
         glazy = {**GLAZY_API_FIXTURE["data"], "tags": ["imported"], "surfaceTypeName": "Glossy"}
         with patch("importer._download_text", return_value=json.dumps(glazy)) as download:
