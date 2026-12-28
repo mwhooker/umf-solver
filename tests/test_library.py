@@ -86,6 +86,25 @@ class RecipeLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "Recipe not in library"):
             reloaded.get("b / test")
 
+    def test_failed_replacement_preserves_existing_recipe_and_cleans_up(self) -> None:
+        original = self.library.save(make_recipe(cone="6"))
+        path, = self.library.directory.iterdir()
+
+        def fail_after_partial_write(temporary_path: Path) -> None:
+            self.assertEqual(temporary_path.parent, path.parent)
+            self.assertNotEqual(temporary_path, path)
+            temporary_path.write_text("{partial", encoding="utf-8")
+            raise RecipeImportError("write failed")
+
+        for failure in (
+            patch.object(Recipe, "save", side_effect=fail_after_partial_write),
+            patch("library.os.replace", side_effect=OSError("replace failed")),
+        ):
+            with failure, self.assertRaisesRegex(RecipeImportError, "failed"):
+                self.library.save(replace(original, cone="10"))
+            self.assertEqual(self.library.get("Clear Base"), original)
+            self.assertEqual(list(self.library.directory.iterdir()), [path])
+
     def test_invalid_entries_raise_typed_errors(self) -> None:
         with self.assertRaisesRegex(ValidationError, "name cannot be empty"):
             self.library.save(make_recipe(), name=" ")

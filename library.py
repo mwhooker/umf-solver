@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from dataclasses import replace
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
-from errors import ResolutionError, ValidationError
+from errors import RecipeImportError, ResolutionError, ValidationError
 from recipe import Recipe
-from utils import normalize
+from utils import ensure_parent, normalize
 
 if TYPE_CHECKING:
     from studio import Studio
@@ -52,7 +54,18 @@ class RecipeLibrary:
         if path.is_symlink():
             raise ValidationError(f"Cannot save library recipe to a symbolic link: {path}")
         saved = replace(recipe, name=normalize(name))
-        saved.save(path)
+        temporary_path = None
+        try:
+            ensure_parent(path)
+            with NamedTemporaryFile(dir=path.parent, delete=False) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+            saved.save(temporary_path)
+            os.replace(temporary_path, path)
+        except (OSError, RecipeImportError) as exc:
+            raise RecipeImportError(f"Cannot save library recipe {name} to {path}: {exc}") from exc
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
         return saved
 
     def list(self) -> list[Recipe]:
