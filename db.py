@@ -83,8 +83,12 @@ class OxideDB:
                 moles[ox] += grams * k
         return {ox: v for ox, v in moles.items() if abs(v) > 1e-12}
 
+    @staticmethod
+    def flux_moles(moles: Dict[str, float], fluxes: List[str]) -> float:
+        return sum(moles.get(oxide, 0.0) for oxide in fluxes)
+
     def umf_from_moles(self, moles: Dict[str, float], fluxes: List[str]) -> Tuple[Dict[str, float], float]:
-        F = sum(moles.get(f, 0.0) for f in fluxes)
+        F = self.flux_moles(moles, fluxes)
         if F <= 0:
             raise DatabaseError("Flux sum is zero; cannot compute UMF (no flux oxides present).")
         return {ox: moles.get(ox, 0.0) / F for ox in moles.keys()}, F
