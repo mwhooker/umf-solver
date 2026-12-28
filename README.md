@@ -97,11 +97,27 @@ The command prints the batch and compares the normalized target and result, incl
 ```bash
 uv run umf blend line glaze-a.txt glaze-b.txt --steps 5 --umf
 uv run umf blend triaxial glaze-a.txt glaze-b.txt glaze-c.txt --steps 5 --umf
+uv run umf blend biaxial a.txt b.txt c.txt d.txt --rows 5 --cols 5 --umf --csv tiles.csv
 ```
 
 The input recipes accept the same files and URLs as `inspect`. A five-step line blend prints five recipes, with A/B percentages of 100/0, 75/25, 50/50, 25/75, and 0/100. A five-step triaxial blend prints 15 recipes in five triangular rows, starting with pure A and ending with the B–C edge. Both commands default to five steps and require at least two.
 
+A biaxial blend is a grid between four corners: A top-left, B top-right, C bottom-left and D bottom-right. Each tile's corner weights are bilinear in its row and column, so the four corner tiles are the pure recipes and the weights always total 100%. Tiles print row by row, left to right. `--rows` and `--cols` default to 5 and must each be at least 2.
+
 Each corner's positive dry base total is scaled to 100 parts, and its additions are scaled by the same factor. A corner without a positive base total is left unscaled. The calculators mix those normalized amounts by corner weight, keeping the base and additions separate. Use `--umf` to show the UMF and glaze metrics for each blended base; additions do not contribute to the chemistry. The oxide moles mix proportionally, but UMF values are recalculated using each point's total flux moles, not averaged from the corners.
+
+### CSV export
+
+```bash
+uv run umf blend line glaze-a.txt glaze-b.txt --csv line.csv
+uv run umf batch glaze.txt --weight 1000g --water 70% --csv batch.csv
+```
+
+`--csv PATH` writes a file in addition to the printed output, creating parent directories and replacing any existing file.
+
+Every blend command exports a test tile sheet with one row per tile: tile number, grid row and column (blank for line blends), corner percentages, and parts of each ingredient, with base and addition columns kept separate. With `--umf`, it also has each oxide's UMF and the glaze metrics. Undefined values are blank.
+
+`batch` and `target` export a weigh sheet with the columns `role`, `name`, `amount`, `unit`, `contributions` and `reason`. With `--water` or `--sg`, a last `water` row gives the water still to add. Chemistry is not included.
 
 ## Compare: see what's different between source recipes
 
@@ -171,14 +187,15 @@ print(batch.umf_comparison)
 Use the blend functions with `Recipe` objects, paths, or URL strings:
 
 ```python
-from umf import line_blend, triaxial_blend
+from umf import biaxial_blend, line_blend, triaxial_blend
 
 line = line_blend("glaze-a.txt", "glaze-b.txt", steps=5)
 triangle = triaxial_blend("glaze-a.txt", "glaze-b.txt", "glaze-c.txt", steps=5)
+grid = biaxial_blend("a.txt", "b.txt", "c.txt", "d.txt", rows=4, cols=6)
 print(line[2].weights, line[2].recipe.base_lines, line[2].metrics)
 ```
 
-Both return a list of `BlendPoint` objects. `weights` are fractions in A/B(/C) order, and `index`, `row`, and `col` are zero-based (`row` and `col` are set only for triaxial points). Pass `studio=studio` to use a specific studio for chemistry, or `include_umf=False` to skip `umf_rows`, `flux_moles`, and `metrics`.
+All three return a list of `BlendPoint` objects. `weights` are fractions in A/B(/C/D) order, and `index`, `row`, and `col` are zero-based (`row` and `col` are set only for triaxial and biaxial points). Pass `studio=studio` to use a specific studio for chemistry, or `include_umf=False` to skip `umf_rows`, `flux_moles`, and `metrics`.
 
 ## Tests
 

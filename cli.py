@@ -6,14 +6,16 @@ import sys
 from pathlib import Path
 
 from batch import WEIGHT_MODES, oxide_order, umf_table_rows
-from blends import line_blend, triaxial_blend
+from blends import biaxial_blend, line_blend, triaxial_blend
 from constants import DEFAULT_POWDER_DENSITY, FLUXES_DEFAULT
 from errors import UmfError, ValidationError
 from formatting import (
     describe_studio_material,
     format_aliases,
     format_batch,
+    format_batch_csv,
     format_blend,
+    format_blend_csv,
     format_inspection,
     format_library,
     format_oxide_analysis_table,
@@ -24,6 +26,16 @@ from formatting import (
 )
 from recipe import Recipe
 from studio import DEFAULT_SOLVE_TOLERANCE, Studio
+from utils import ensure_parent
+
+
+def _write_csv(path: Path, text: str) -> str:
+    try:
+        ensure_parent(path)
+        path.write_text(text, encoding="utf-8", newline="")
+    except OSError as exc:
+        raise ValidationError(f"Cannot write CSV to {path}: {exc}") from exc
+    return f"Saved CSV: {path}"
 
 
 def _add(studio: Studio, args: argparse.Namespace) -> None:
@@ -102,17 +114,27 @@ def _batch(studio: Studio, args: argparse.Namespace) -> None:
     if args.umf and (materials := batch.materials()):
         rows, flux_moles = umf_table_rows(studio.db, materials)
         output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles, batch.umf_metrics(studio.db)))
+    if args.csv is not None:
+        output.append(_write_csv(args.csv, format_batch_csv(batch)))
     print("\n\n".join(output))
 
 
 def _blend(studio: Studio, args: argparse.Namespace) -> None:
     if args.blend_type == "line":
         points = line_blend(args.recipe_a, args.recipe_b, steps=args.steps, studio=studio, include_umf=args.umf)
-    else:
+    elif args.blend_type == "triaxial":
         points = triaxial_blend(
             args.recipe_a, args.recipe_b, args.recipe_c, steps=args.steps, studio=studio, include_umf=args.umf,
         )
-    print(format_blend(points))
+    else:
+        points = biaxial_blend(
+            args.recipe_a, args.recipe_b, args.recipe_c, args.recipe_d,
+            rows=args.rows, cols=args.cols, studio=studio, include_umf=args.umf,
+        )
+    output = [format_blend(points)]
+    if args.csv is not None:
+        output.append(_write_csv(args.csv, format_blend_csv(points)))
+    print("\n\n".join(output))
 
 
 def _library_save(studio: Studio, args: argparse.Namespace) -> None:
@@ -251,6 +273,8 @@ def _target(studio: Studio, args: argparse.Namespace) -> None:
     if args.umf:
         rows, flux_moles = umf_table_rows(studio.db, batch.materials())
         output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles, batch.umf_metrics(studio.db)))
+    if args.csv is not None:
+        output.append(_write_csv(args.csv, format_batch_csv(batch)))
     print("\n\n".join(output))
 
 
@@ -275,6 +299,7 @@ def _add_batch_options(parser: argparse.ArgumentParser, source_label: str) -> No
         help=f"Solve error limit per oxide or R2O: this value times max(1, {source_label} UMF) (default: %(default)s).",
     )
     parser.add_argument("--umf", action="store_true")
+    parser.add_argument("--csv", type=Path, metavar="PATH", help="Also export the batch weigh sheet as CSV.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -350,7 +375,16 @@ def build_parser() -> argparse.ArgumentParser:
     line.add_argument("recipe_b")
     for subcommand in (line, triaxial):
         subcommand.add_argument("--steps", type=int, default=5, help="Points or triangular rows (default: %(default)s).")
+    biaxial = blend_types.add_parser("biaxial", help="Blend a grid between four corner recipes.")
+    biaxial.add_argument("recipe_a", help="Top-left corner.")
+    biaxial.add_argument("recipe_b", help="Top-right corner.")
+    biaxial.add_argument("recipe_c", help="Bottom-left corner.")
+    biaxial.add_argument("recipe_d", help="Bottom-right corner.")
+    biaxial.add_argument("--rows", type=int, default=5, help="Grid rows (default: %(default)s).")
+    biaxial.add_argument("--cols", type=int, default=5, help="Grid columns (default: %(default)s).")
+    for subcommand in (line, triaxial, biaxial):
         subcommand.add_argument("--umf", action="store_true", help="Show dry-base UMF and glaze metrics.")
+        subcommand.add_argument("--csv", type=Path, metavar="PATH", help="Also export the test tile sheet as CSV.")
         subcommand.set_defaults(func=_blend)
     return parser
 
