@@ -158,7 +158,7 @@ class Batch:
 
     def cost(self, inventory: StudioInventory) -> BatchCost:
         """Price weighed stock, including solution liquid, against the whole dry batch."""
-        lines = self.scaled_lines()
+        lines = [(line, amount) for line, amount in self.scaled_lines() if amount > 0]
         dry_weight = sum(amount * _dry_fraction(line) for line, amount in lines)
         unit = self.weight_unit or self.anchor_unit
         kg_per_unit = GRAMS_PER_UNIT[normalize_unit(unit)] / GRAMS_PER_UNIT["kg"] if unit else None

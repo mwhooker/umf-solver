@@ -100,6 +100,19 @@ class BatchCostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "no base ingredients"):
             self.batch(weight_amount=1, weight_unit="kg").cost(self.inventory)
 
+    def test_nonpositive_lines_do_not_affect_cost(self) -> None:
+        for amount in (0, -10):
+            with self.subTest(amount=amount):
+                self.lines[:] = [
+                    StudioRecipeLine("Dry feldspar", {"Custer": 1.0}, 100, "base", "test"),
+                    StudioRecipeLine("Soda stock", {"Soda Ash": 0.2}, amount, "addition", "test"),
+                    StudioRecipeLine("Whiting", {"Whiting": 1.0}, amount, "addition", "test"),
+                ]
+                batch = self.batch(weight_amount=1000, weight_unit="g")
+                self.assertEqual(batch.cost(self.inventory), BatchCost({"Dry feldspar": 5}, 5, 5, []))
+                self.assertEqual(batch.cost(StudioInventory(self.inventory.items[1:])),
+                                 BatchCost({}, None, None, ["Dry feldspar"]))
+
 
 class PricingCliTests(unittest.TestCase):
     def setUp(self) -> None:
