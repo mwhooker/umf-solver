@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from batch import (
     Batch,
+    BatchCost,
     OxideAnalysis,
     Slurry,
     UMFComparison,
@@ -21,7 +22,7 @@ from studio import RecipeInspection, Studio
 
 
 __all__ = [
-    "Batch", "BlendPoint", "DatabaseError", "OxideAnalysis", "Recipe", "RecipeImportError", "RecipeInspection",
+    "Batch", "BatchCost", "BlendPoint", "DatabaseError", "OxideAnalysis", "Recipe", "RecipeImportError", "RecipeInspection",
     "RecipeLibrary", "ResolutionError", "Slurry", "SolverError", "Studio", "UMFComparison", "UMFMetrics",
     "UmfError", "ValidationError",
     "biaxial_blend", "calculate_oxide_analysis", "calculate_umf_metrics", "calculate_umf_metrics_from_umf",

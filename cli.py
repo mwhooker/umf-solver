@@ -64,6 +64,11 @@ def _remove(studio: Studio, args: argparse.Namespace) -> None:
         print(f"(not in studio inventory) {args.studio_name}")
 
 
+def _price(studio: Studio, args: argparse.Namespace) -> None:
+    item = studio.set_price(args.studio_name, args.price)
+    print(f"Price set for studio material: {item.name}")
+
+
 def _alias(studio: Studio, args: argparse.Namespace) -> None:
     if args.remove is not None:
         if args.source_term is not None or args.material is not None:
@@ -122,7 +127,7 @@ def _batch(studio: Studio, args: argparse.Namespace) -> None:
         max_materials=args.max_materials, tolerance=args.tolerance, weight_mode=args.weight_mode,
         water=args.water, sg=args.sg, powder_density=args.powder_density,
     )
-    output = [format_batch(batch)]
+    output = [format_batch(batch, inventory=studio.inventory, show_cost=args.cost)]
     if batch.umf_comparison is not None and (not args.strict or args.umf):
         output.append(format_umf_comparison(batch.umf_comparison))
     if args.umf and (materials := batch.materials()):
@@ -282,7 +287,7 @@ def _target(studio: Studio, args: argparse.Namespace) -> None:
         weight=args.weight, anchor=args.anchor, weight_mode=args.weight_mode,
         water=args.water, sg=args.sg, powder_density=args.powder_density,
     )
-    output = [format_batch(batch)]
+    output = [format_batch(batch, inventory=studio.inventory, show_cost=args.cost)]
     if batch.umf_comparison is not None:
         output.append(format_umf_comparison(batch.umf_comparison))
     if args.umf:
@@ -316,6 +321,7 @@ def _add_batch_options(parser: argparse.ArgumentParser, source_label: str) -> No
     )
     parser.add_argument("--umf", action="store_true")
     parser.add_argument("--csv", type=Path, metavar="PATH", help="Also export the batch weigh sheet as CSV.")
+    parser.add_argument("--cost", action="store_true", help="Show batch cost and report any missing prices.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -325,7 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(required=True)
 
-    studio = commands.add_parser("studio", help="Manage studio materials and aliases.")
+    studio = commands.add_parser("studio", help="Manage studio materials, prices, and aliases.")
     actions = studio.add_subparsers(required=True)
     add = actions.add_parser("add")
     add.add_argument("studio_name")
@@ -338,6 +344,11 @@ def build_parser() -> argparse.ArgumentParser:
     remove = actions.add_parser("remove")
     remove.add_argument("studio_name")
     remove.set_defaults(func=_remove)
+
+    price = actions.add_parser("price", help="Set the unit price of a stocked material.")
+    price.add_argument("studio_name", metavar="MATERIAL")
+    price.add_argument("price", metavar="AMOUNT/UNIT", help="Price per unit of weight, e.g. 4.50/kg or 2.00/lb.")
+    price.set_defaults(func=_price)
 
     alias = actions.add_parser("alias")
     alias.add_argument("source_term", nargs="?")
