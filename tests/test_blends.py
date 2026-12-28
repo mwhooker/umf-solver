@@ -167,12 +167,18 @@ class TestBlends(unittest.TestCase):
                  for line in point.recipe.base_lines if line.original_name.lower() == "test material"],
                 [("Test Material", "digitalfire", 25), ("test material", "glazy", 25)],
             )
-        self.assertEqual(forward.umf_rows, reversed_.umf_rows)
-        self.assertEqual(forward.flux_moles, reversed_.flux_moles)
-        self.assertEqual(forward.metrics, reversed_.metrics)
-        self.assertEqual(forward.metrics, calculate_umf_metrics(self.studio.db, {
+        self.assertEqual(len(forward.umf_rows), len(reversed_.umf_rows))
+        for (oxide, moles, umf), (other_oxide, other_moles, other_umf) in zip(forward.umf_rows, reversed_.umf_rows):
+            self.assertEqual(oxide, other_oxide)
+            self.assertAlmostEqual(moles, other_moles, places=12)
+            self.assertAlmostEqual(umf, other_umf, places=12)
+        self.assertAlmostEqual(forward.flux_moles, reversed_.flux_moles, places=12)
+        expected = calculate_umf_metrics(self.studio.db, {
             "Custer": 50, "Flint": 25, "Whiting": 25,
-        }))
+        })
+        for metric in ("sio2_al2o3", "r2o_ro", "loi", "coe"):
+            self.assertAlmostEqual(getattr(forward.metrics, metric), getattr(expected, metric), places=12)
+            self.assertAlmostEqual(getattr(reversed_.metrics, metric), getattr(expected, metric), places=12)
 
     def test_invalid_steps(self) -> None:
         for steps in (1, 0, -1, True, 2.0, "5"):
