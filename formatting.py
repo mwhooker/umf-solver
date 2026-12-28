@@ -115,7 +115,7 @@ def _format_slurry(slurry: Slurry) -> str:
         return f"{weight:.2f} {unit}{volume}"
 
     output = [f"Water: {water(slurry.water_weight)}"]
-    if round(slurry.stock_liquid_weight, 2) > 0:
+    if slurry.stock_liquid_weight > 1e-9:
         output.append(f"  from stock solutions: {water(slurry.stock_liquid_weight)}")
         output.append(f"  to add: {water(slurry.water_to_add)}")
     output.append(f"Wet slurry total: {slurry.total_weight:.2f} {unit}")
