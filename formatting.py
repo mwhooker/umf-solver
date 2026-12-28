@@ -85,12 +85,15 @@ def format_umf_comparison(comparison: UMFComparison) -> str:
         [row.oxide, f"{row.source_umf:.6f}", f"{row.result_umf:.6f}", f"{row.error:.6f}", f"{row.limit:.6f}"]
         for row in comparison.rows
     ]
-    output = [heading, format_text_table(["oxide", "source UMF", "result UMF", "abs. error", "limit"], rows)]
+    output = [
+        heading,
+        format_text_table(["oxide", f"{comparison.source_label} UMF", "result UMF", "abs. error", "limit"], rows),
+    ]
     if comparison.source_metrics is not None and comparison.result_metrics is not None:
         source_rows = _metric_rows(comparison.source_metrics)
         result_rows = _metric_rows(comparison.result_metrics)
         metric_rows = [[name, source, result] for (name, source), (_, result) in zip(source_rows, result_rows)]
-        output.extend(["\nGlaze metrics:", format_text_table(["metric", "source", "result"], metric_rows)])
+        output.extend(["\nGlaze metrics:", format_text_table(["metric", comparison.source_label, "result"], metric_rows)])
     return "\n".join(output)
 
 
