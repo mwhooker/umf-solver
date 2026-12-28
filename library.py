@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import re
 from dataclasses import replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -14,6 +15,9 @@ from utils import ensure_parent, normalize
 
 if TYPE_CHECKING:
     from studio import Studio
+
+
+_RECIPE_FILENAME = re.compile(r"[0-9a-f]{64}\.json")
 
 
 def _key(value: str) -> str:
@@ -69,11 +73,14 @@ class RecipeLibrary:
         return saved
 
     def list(self) -> list[Recipe]:
+        recipes = []
         try:
-            paths = sorted(self.directory.iterdir())
-            recipes = [Recipe.load(path) for path in paths if (
-                path.suffix == ".json" and not path.is_symlink() and path.is_file()
-            )]
+            for path in sorted(self.directory.iterdir()):
+                if not _RECIPE_FILENAME.fullmatch(path.name) or path.is_symlink() or not path.is_file():
+                    continue
+                recipe = Recipe.load(path)
+                if isinstance(recipe.name, str) and _key(recipe.name) and self._path(recipe.name) == path:
+                    recipes.append(recipe)
         except FileNotFoundError:
             return []
         except OSError as exc:

@@ -105,6 +105,18 @@ class RecipeLibraryTests(unittest.TestCase):
             self.assertEqual(self.library.get("Clear Base"), original)
             self.assertEqual(list(self.library.directory.iterdir()), [path])
 
+    def test_list_and_search_ignore_unmanaged_json_files(self) -> None:
+        managed = self.library.save(make_recipe(cone="6"))
+        export = make_recipe("Handmade Export", cone="6")
+        export.save(self.library.directory / "handmade.json")
+        export.save(self.library.directory / ("0" * 64 + ".json"))
+        (self.library.directory / "not-a-recipe.json").write_text("{broken", encoding="utf-8")
+        self.assertEqual(self.library.list(), [managed])
+        self.assertEqual(self.library.search(cone="6"), [managed])
+        self.assertEqual(self.library.get(managed.name), managed)
+        with self.assertRaisesRegex(ValidationError, "Recipe not in library"):
+            self.library.get(export.name)
+
     def test_invalid_entries_raise_typed_errors(self) -> None:
         with self.assertRaisesRegex(ValidationError, "name cannot be empty"):
             self.library.save(make_recipe(), name=" ")
