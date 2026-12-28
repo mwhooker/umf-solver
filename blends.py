@@ -32,20 +32,20 @@ def _intervals(steps: int) -> int:
 
 
 def _blend_recipe(corners: list[tuple[Recipe, float]], weights: tuple[float, ...], name: str) -> Recipe:
-    merged: dict[tuple[str, str], tuple[str, str, float]] = {}
+    merged: dict[tuple[str, str, str], tuple[str, float]] = {}
     for (recipe, scale), weight in zip(corners, weights):
         if not weight:
             continue
         for line in recipe.lines:
             if not line.amount:
                 continue
-            key = (line.role, norm_key(line.original_name))
             provider = line.provider if recipe.provider == "blend" else recipe.provider
-            display_name, provider, amount = merged.get(key, (line.original_name, provider, 0.0))
-            merged[key] = (display_name, provider, amount + line.amount * scale * weight)
+            key = (line.role, provider, norm_key(line.original_name))
+            display_name, amount = merged.get(key, (line.original_name, 0.0))
+            merged[key] = (display_name, amount + line.amount * scale * weight)
 
     lines = []
-    for (role, _), (display_name, provider, amount) in sorted(merged.items(), key=lambda item: item[0][0] != "base"):
+    for (role, provider, _), (display_name, amount) in sorted(merged.items(), key=lambda item: item[0][0] != "base"):
         if amount:
             lines.append(SourceRecipeLine(display_name, amount, role, provider, len(lines)))
     return Recipe(name, "blend", name, lines)

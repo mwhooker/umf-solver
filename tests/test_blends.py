@@ -136,6 +136,26 @@ class TestBlends(unittest.TestCase):
         with self.assertRaisesRegex(ResolutionError, "Unknown Material"):
             line_blend(unknown, self.b, studio=self.studio)
 
+    def test_shared_names_across_providers_keep_separate_chemistry(self) -> None:
+        self.studio.catalog.provider_synonyms["digitalfire"]["test material"] = "Silica"
+        self.studio.catalog.provider_synonyms["glazy"]["test material"] = "Whiting"
+        a = _recipe(("Test Material", 50, "base"), ("Custer", 50, "base"), provider="digitalfire")
+        b = _recipe(("test material", 50, "base"), ("Custer", 50, "base"), provider="glazy")
+        forward = line_blend(a, b, steps=3, studio=self.studio)[1]
+        reversed_ = line_blend(b, a, steps=3, studio=self.studio)[1]
+        for point in (forward, reversed_):
+            self.assertCountEqual(
+                [(line.original_name, line.provider, line.amount)
+                 for line in point.recipe.base_lines if line.original_name.lower() == "test material"],
+                [("Test Material", "digitalfire", 25), ("test material", "glazy", 25)],
+            )
+        self.assertEqual(forward.umf_rows, reversed_.umf_rows)
+        self.assertEqual(forward.flux_moles, reversed_.flux_moles)
+        self.assertEqual(forward.metrics, reversed_.metrics)
+        self.assertEqual(forward.metrics, calculate_umf_metrics(self.studio.db, {
+            "Custer": 50, "Flint": 25, "Whiting": 25,
+        }))
+
     def test_invalid_steps(self) -> None:
         for steps in (1, 0, -1, True, 2.0, "5"):
             with self.subTest(steps=steps):
