@@ -10,6 +10,7 @@ from ontology import StudioMaterial
 from state import MaterialMappings
 
 if TYPE_CHECKING:
+    from blends import BlendPoint
     from studio import RecipeInspection, Studio
 
 
@@ -87,6 +88,26 @@ def format_umf_comparison(comparison: UMFComparison) -> str:
         metric_rows = [[name, source, result] for (name, source), (_, result) in zip(source_rows, result_rows)]
         output.extend(["\nGlaze metrics:", format_text_table(["metric", "source", "result"], metric_rows)])
     return "\n".join(output)
+
+
+def format_blend(points: list[BlendPoint]) -> str:
+    output = []
+    for point in points:
+        weights = ", ".join(f"{corner}={weight * 100:.6g}%" for corner, weight in zip("ABC", point.weights))
+        location = "" if point.row is None or point.col is None else f"row {point.row + 1}, column {point.col + 1}; "
+        output.append(f"{point.recipe.name} ({location}{weights}):")
+        rows = [[line.role, line.original_name, f"{line.amount:.6g}"] for line in point.recipe.lines]
+        output.append(format_text_table(["role", "name", "parts"], rows) if rows else "(no ingredients)")
+        if point.umf_rows is not None and point.flux_moles is not None:
+            output.append(format_umf_table("Base UMF (additions excluded):", point.umf_rows, point.flux_moles, point.metrics))
+        elif point.metrics is not None:
+            output.extend([
+                "Base UMF unavailable (no base ingredients).",
+                "Glaze metrics:",
+                format_text_table(["metric", "value"], [list(row) for row in _metric_rows(point.metrics)]),
+            ])
+        output.append("")
+    return "\n".join(output).rstrip()
 
 
 def format_inspection(inspection: RecipeInspection) -> str:

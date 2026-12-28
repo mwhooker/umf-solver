@@ -20,6 +20,7 @@ umf = "umf:main"
 packages = ["umf_data"]
 py-modules = [
     "batch",
+    "blends",
     "cli",
     "constants",
     "db",
