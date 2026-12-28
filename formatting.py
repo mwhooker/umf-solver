@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import csv
 import math
+from collections import Counter
+from io import StringIO
 from typing import TYPE_CHECKING
 
 from elastictabstops import Table
 
 from batch import Batch, BatchCost, OxideAnalysis, Slurry, UMFComparison, UMFMetrics, safe_div, seger_group_sums
+from constants import FLUXES_DEFAULT
 from ingredient_api import ResolutionResult
 from ontology import StudioMaterial
 from state import CustomMaterial, MaterialMappings, StudioInventory
@@ -233,7 +237,7 @@ def _format_umf_summary(
 def format_blend(points: list[BlendPoint]) -> str:
     output = []
     for point in points:
-        weights = ", ".join(f"{corner}={weight * 100:.6g}%" for corner, weight in zip("ABC", point.weights))
+        weights = ", ".join(f"{corner}={weight * 100:.6g}%" for corner, weight in zip("ABCD", point.weights))
         location = "" if point.row is None or point.col is None else f"row {point.row + 1}, column {point.col + 1}; "
         output.append(f"{point.recipe.name} ({location}{weights}):")
         rows = [[line.role, line.original_name, f"{line.amount:.6g}"] for line in point.recipe.lines]
@@ -243,6 +247,57 @@ def format_blend(points: list[BlendPoint]) -> str:
         ))
         output.append("")
     return "\n".join(output).rstrip()
+
+
+def _csv_text(rows: list[list[object]]) -> str:
+    buffer = StringIO()
+    csv.writer(buffer).writerows(
+        [("" if not math.isfinite(cell) else f"{cell:.10g}") if isinstance(cell, float) else cell for cell in row]
+        for row in rows
+    )
+    return buffer.getvalue()
+
+
+def format_blend_csv(points: list[BlendPoint]) -> str:
+    """One row per test tile; chemistry columns appear when the points carry metrics."""
+    ingredients: dict[tuple[str, str, str], str] = {}
+    tiles = []
+    for point in points:
+        amounts = {}
+        for line in point.recipe.lines:
+            key = (line.role, line.provider, norm_key(line.original_name))
+            ingredients.setdefault(key, line.original_name)
+            amounts[key] = line.amount
+        tiles.append(amounts)
+    keys = sorted(ingredients, key=lambda key: key[0] != "base")
+    labels = Counter((role, ingredients[role, provider, name].lower()) for role, provider, name in keys)
+    headers = [
+        f"{role}: {ingredients[role, provider, name]}"
+        + (f" [{provider}]" if labels[role, ingredients[role, provider, name].lower()] > 1 else "")
+        for role, provider, name in keys
+    ]
+
+    seen = dict.fromkeys(oxide for point in points for oxide, _, _ in point.umf_rows or [])
+    oxides = sorted(seen, key=lambda oxide: FLUXES_DEFAULT.index(oxide) if oxide in FLUXES_DEFAULT else len(FLUXES_DEFAULT))
+    metric_names = next(([name for name, _ in _metric_values(p.metrics)] for p in points if p.metrics is not None), [])
+
+    corners = "ABCD"[:len(points[0].weights)] if points else ""
+    table: list[list[object]] = [[
+        "tile", "row", "column", *(f"{corner} %" for corner in corners), *headers,
+        *(f"UMF {oxide}" for oxide in oxides), *metric_names,
+    ]]
+    for point, amounts in zip(points, tiles):
+        umf = None if point.umf_rows is None else {oxide: value for oxide, _, value in point.umf_rows}
+        table.append([
+            point.index + 1,
+            "" if point.row is None else point.row + 1,
+            "" if point.col is None else point.col + 1,
+            *(float(weight * 100) for weight in point.weights),
+            *(float(amounts.get(key, 0.0)) for key in keys),
+            *("" if umf is None else float(umf.get(oxide, 0.0)) for oxide in oxides),
+            *([] if point.metrics is None else [value for _, value in _metric_values(point.metrics)]),
+        ])
+    return _csv_text(table)
 
 
 def format_inspection(inspection: RecipeInspection) -> str:
@@ -306,6 +361,28 @@ def _format_slurry(slurry: Slurry) -> str:
     return "\n".join(output)
 
 
+def _batch_rows(batch: Batch) -> list[tuple[str, str, float, str, str, str]]:
+    role_order = {"base": 0, "addition": 1}
+    unit = batch.weight_unit or batch.anchor_unit or "parts"
+    rows = []
+    for line, amount in sorted(
+        batch.scaled_lines(),
+        key=lambda pair: (role_order.get(pair[0].role, 99), pair[0].name.lower(), pair[0].name),
+    ):
+        contributions = ", ".join(f"{name}={fraction:.6g}" for name, fraction in sorted(line.contributions.items()))
+        rows.append((line.role, line.name, amount, unit, contributions, line.derivation_reason))
+    return rows
+
+
+def format_batch_csv(batch: Batch) -> str:
+    """One row per weighed material, plus the water to add when slurry water was requested."""
+    rows: list[list[object]] = [["role", "name", "amount", "unit", "contributions", "reason"]]
+    rows.extend(list(row) for row in _batch_rows(batch))
+    if (slurry := batch.slurry()) is not None:
+        rows.append(["water", "Water to add", float(slurry.water_to_add), slurry.unit or "parts", "", ""])
+    return _csv_text(rows)
+
+
 def _format_batch_cost(cost: BatchCost) -> str:
     output = ["\nBatch cost:"]
     for name, amount in sorted(cost.ingredient_costs.items(), key=lambda pair: pair[0].casefold()):
@@ -335,15 +412,8 @@ def format_batch(batch: Batch, *, inventory: StudioInventory | None = None, show
         output.append(f"Batch: {batch.weight_amount:.6g} {batch.weight_unit} {basis}")
     if batch.anchor_name is not None and batch.anchor_amount is not None and batch.anchor_unit is not None:
         output.append(f"Scaled on: {batch.anchor_name}={batch.anchor_amount:.6g} {batch.anchor_unit}")
-    role_order = {"base": 0, "addition": 1}
     unit = batch.weight_unit or batch.anchor_unit or "parts"
-    rows = []
-    for line, amount in sorted(
-        batch.scaled_lines(),
-        key=lambda pair: (role_order.get(pair[0].role, 99), pair[0].name.lower(), pair[0].name),
-    ):
-        contributions = ", ".join(f"{name}={fraction:.6g}" for name, fraction in sorted(line.contributions.items()))
-        rows.append([line.role, line.name, f"{amount:.2f}", unit, contributions, line.derivation_reason])
+    rows = [[role, name, f"{amount:.2f}", *rest] for role, name, amount, *rest in _batch_rows(batch)]
     output.extend(["\nStudio recipe:", format_text_table(["role", "name", "amount", "unit", "contributions", "reason"], rows)])
     output.append(f"\nDry total: {batch.dry_weight():.2f} {unit}")
     if (slurry := batch.slurry()) is not None:

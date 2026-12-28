@@ -25,9 +25,9 @@ class BlendPoint:
     col: int | None = None
 
 
-def _intervals(steps: int) -> int:
+def _intervals(steps: int, label: str = "steps") -> int:
     if isinstance(steps, bool) or not isinstance(steps, int) or steps < 2:
-        raise ValidationError("Blend steps must be an integer of at least 2.")
+        raise ValidationError(f"Blend {label} must be an integer of at least 2.")
     return steps - 1
 
 
@@ -107,3 +107,27 @@ def triaxial_blend(
         for col in range(row + 1)
     )
     return _blend((recipe_a, recipe_b, recipe_c), coordinates, "Triaxial", studio, include_umf)
+
+
+def biaxial_blend(
+    corner_a: Recipe | Path | str,
+    corner_b: Recipe | Path | str,
+    corner_c: Recipe | Path | str,
+    corner_d: Recipe | Path | str,
+    *,
+    rows: int = 5,
+    cols: int = 5,
+    studio: Studio | None = None,
+    include_umf: bool = True,
+) -> list[BlendPoint]:
+    """Bilinearly blend four corners (A top-left, B top-right, C bottom-left, D bottom-right), row by row."""
+    n, m = _intervals(rows, "rows"), _intervals(cols, "cols")
+    coordinates = (
+        (row, col, tuple(
+            share / (n * m)
+            for share in ((n - row) * (m - col), (n - row) * col, row * (m - col), row * col)
+        ))
+        for row in range(rows)
+        for col in range(cols)
+    )
+    return _blend((corner_a, corner_b, corner_c, corner_d), coordinates, "Biaxial", studio, include_umf)
