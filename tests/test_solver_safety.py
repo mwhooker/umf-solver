@@ -110,7 +110,7 @@ class SolverSafetyTests(unittest.TestCase):
         self.assertIn("source UMF", result.stdout)
         self.assertIn("result UMF", result.stdout)
         self.assertRegex(result.stdout, r"CaO\s+1\.000000\s+1\.000000\s+0\.000000")
-        self.assertNotIn("SiO2", result.stdout)
+        self.assertNotRegex(result.stdout, r"(?m)^\s*SiO2\s")
 
     def test_cli_strict_swap_and_anchor_from_canonical_stock(self) -> None:
         recipe = self.source_recipe(("Custer", 100, "base"), ("Whiting", 5, "addition"))

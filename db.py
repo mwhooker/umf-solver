@@ -52,6 +52,14 @@ class OxideDB:
     def all_materials(self) -> List[str]:
         return self.materials.index.tolist()
 
+    def material_loi(self, material: str) -> float:
+        """Estimate LOI as max(0, 100 - sum of modeled oxide wt%), not the CSV Total."""
+        if not self.has_material(material):
+            raise DatabaseError(f"Canonical material not found in DB: {material}")
+        row = self.materials.loc[material]
+        oxide_total = sum(float(row[ox]) for ox in self.oxides if ox in row and pd.notna(row[ox]))
+        return max(0.0, 100.0 - oxide_total)
+
     def coeffs_moles_per_gram(self, material: str) -> Dict[str, float]:
         """a[o] = moles oxide o per gram material"""
         if not self.has_material(material):

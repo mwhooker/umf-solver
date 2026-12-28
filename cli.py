@@ -68,9 +68,9 @@ def _inspect(studio: Studio, args: argparse.Namespace) -> None:
     if args.save is not None:
         print(f"\nSaved source recipe: {args.save}")
     if args.umf:
-        rows, flux_moles = studio.source_umf(inspection.recipe)
+        rows, flux_moles, metrics = studio.source_umf_summary(inspection.recipe)
         if rows is not None and flux_moles is not None:
-            print("\n" + format_umf_table("Source UMF (additions excluded):", rows, flux_moles))
+            print("\n" + format_umf_table("Source UMF (additions excluded):", rows, flux_moles, metrics))
 
 
 def _batch(studio: Studio, args: argparse.Namespace) -> None:
@@ -83,7 +83,7 @@ def _batch(studio: Studio, args: argparse.Namespace) -> None:
         output.append(format_umf_comparison(batch.umf_comparison))
     if args.umf and (materials := batch.materials()):
         rows, flux_moles = umf_table_rows(studio.db, materials)
-        output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles))
+        output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles, batch.umf_metrics(studio.db)))
     print("\n\n".join(output))
 
 

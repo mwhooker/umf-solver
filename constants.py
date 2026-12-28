@@ -4,4 +4,25 @@ FLUXES_DEFAULT = ["Li2O", "Na2O", "K2O", "MgO", "CaO", "SrO", "BaO", "ZnO"]
 R2O_OXIDES = ("Li2O", "Na2O", "K2O")
 DEFAULT_TARGETS = ["SiO2", "Al2O3", "B2O3", "CaO", "R2O"]
 
+COE_MODEL = "English & Turner (supplemented)"
+COE_UNITS = "× 10⁻⁷/°C"
+# Linear expansion factors in 10⁻⁸/°C per oxide wt%, including supplemental
+# Li2O, Fe2O3, and TiO2 values from Ron Roy's 2013 Glaze Doctor course table.
+# https://www.brackers.com/wp-content/uploads/2013/04/2013-glaze-course-book-2.pdf
+ENGLISH_TURNER_COE_FACTORS = {
+    "SiO2": 0.50,
+    "B2O3": -6.53,
+    "Al2O3": 1.40,
+    "Li2O": 7.45,
+    "Na2O": 41.60,
+    "K2O": 39.00,
+    "MgO": 4.50,
+    "CaO": 16.30,
+    "SrO": 13.50,
+    "BaO": 14.00,
+    "ZnO": 7.00,
+    "Fe2O3": 10.40,
+    "TiO2": 10.60,
+}
+
 INTERNAL_SLACK_WEIGHTS = {"SiO2": 3.0, "Al2O3": 3.0, "B2O3": 2.0, "CaO": 2.0, "R2O": 2.0}

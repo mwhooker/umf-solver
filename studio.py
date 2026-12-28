@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from batch import Batch, compare_base_umf, parse_batch_quantity, parse_scale_target, umf_table_rows
+from batch import Batch, UMFMetrics, calculate_umf_metrics, compare_base_umf, parse_batch_quantity, parse_scale_target, umf_table_rows
 from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
 from db import OxideDB
 from errors import DatabaseError, ResolutionError, SolverError, ValidationError
@@ -35,6 +35,7 @@ class RecipeInspection:
     resolutions: list[tuple[SourceRecipeLine, ResolutionResult]]
     source_umf_rows: list[tuple[str, float, float]] | None = None
     source_flux_moles: float | None = None
+    source_metrics: UMFMetrics | None = None
 
 
 @dataclass
@@ -137,16 +138,25 @@ class Studio:
         recipe = recipe_or_source if isinstance(recipe_or_source, Recipe) else Recipe.load(recipe_or_source)
         inspection = RecipeInspection(recipe, [(line, self.resolve(line.original_name, recipe.provider)) for line in recipe.lines])
         if include_umf:
-            inspection.source_umf_rows, inspection.source_flux_moles = self.source_umf(recipe)
+            inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics = self.source_umf_summary(recipe)
         return inspection
 
     def source_umf(self, recipe: Recipe) -> tuple[list[tuple[str, float, float]] | None, float | None]:
-        materials, unresolved = _source_recipe_materials(self._source_resolver(), recipe)
-        if unresolved:
-            raise ResolutionError("Cannot compute source UMF:\n  - " + "\n  - ".join(unresolved))
+        materials = self._source_umf_materials(recipe)
         if not materials:
             return None, None
         return umf_table_rows(self.db, materials)
+
+    def source_umf_summary(self, recipe: Recipe) -> tuple[list[tuple[str, float, float]] | None, float | None, UMFMetrics]:
+        materials = self._source_umf_materials(recipe)
+        rows, flux_moles = umf_table_rows(self.db, materials) if materials else (None, None)
+        return rows, flux_moles, calculate_umf_metrics(self.db, materials)
+
+    def _source_umf_materials(self, recipe: Recipe) -> dict[str, float]:
+        materials, unresolved = _source_recipe_materials(self._source_resolver(), recipe)
+        if unresolved:
+            raise ResolutionError("Cannot compute source UMF:\n  - " + "\n  - ".join(unresolved))
+        return materials
 
     def _parse_swaps(self, swaps: dict[str, str] | list[str] | None) -> dict[str, str]:
         if not swaps:
