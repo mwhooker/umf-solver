@@ -29,17 +29,54 @@ def solve_base_reformulation(
     if not target_base_materials:
         return dict(fixed_base_materials)
 
-    recipe_full = dict(target_base_materials)
-    orig_moles = db.oxide_moles_from_recipe(recipe_full)
+    orig_moles = db.oxide_moles_from_recipe(target_base_materials)
     orig_umf, _ = db.umf_from_moles(orig_moles, fluxes)
 
-    fixed_moles = db.oxide_moles_from_recipe(fixed_base_materials)
     variable_mass_target = sum(target_base_materials.values()) - sum(fixed_base_materials.values())
     if variable_mass_target < -1e-9:
         raise SolverError("Fixed base materials exceed target base recipe mass.")
     if variable_mass_target <= 1e-9:
         return dict(fixed_base_materials)
 
+    return _solve_umf(
+        db, orig_umf, fixed_base_materials, available_materials, max_materials, targets, fluxes,
+        variable_mass_target, baseline_base_materials if baseline_base_materials is not None else target_base_materials,
+        required_materials,
+    )
+
+
+def solve_target_umf(
+    db: OxideDB,
+    target_umf: Dict[str, float],
+    available_materials: Sequence[str],
+    max_materials: int,
+    targets: List[str],
+    fluxes: List[str],
+    variable_mass_target: float = 100.0,
+    baseline_base_materials: Dict[str, float] | None = None,
+) -> Dict[str, float]:
+    if pywraplp is None:
+        raise SolverError("ortools is required. Install with: python3 -m pip install ortools")
+    return _solve_umf(
+        db, target_umf, {}, available_materials, max_materials, targets, fluxes,
+        variable_mass_target, baseline_base_materials, error_margin=1e-9,
+    )
+
+
+def _solve_umf(
+    db: OxideDB,
+    target_umf: Dict[str, float],
+    fixed_base_materials: Dict[str, float],
+    available_materials: Sequence[str],
+    max_materials: int,
+    targets: List[str],
+    fluxes: List[str],
+    variable_mass_target: float,
+    baseline_base_materials: Dict[str, float] | None,
+    required_materials: Sequence[str] | None = None,
+    error_margin: float = 1e-7,
+) -> Dict[str, float]:
+    fixed_moles = db.oxide_moles_from_recipe(fixed_base_materials)
     allowed_db: Set[str] = {material for material in available_materials if db.has_material(material)}
     allowed_db = {material for material in allowed_db if material not in fixed_base_materials}
     if not allowed_db:
@@ -48,7 +85,7 @@ def solve_base_reformulation(
     mats = sorted(allowed_db)
 
     required = {material for material in (required_materials or []) if material in mats}
-    baseline_source = baseline_base_materials if baseline_base_materials is not None else target_base_materials
+    baseline_source = baseline_base_materials or {}
     baseline_db = {m: baseline_source.get(m, 0.0) for m in mats}
     core_set = {m for m, v in baseline_db.items() if abs(v) > 1e-9}
     coeffs = {m: db.coeffs_moles_per_gram(m) for m in mats}
@@ -101,29 +138,33 @@ def solve_base_reformulation(
         slacks = []
         for target in targets:
             oxides = R2O_OXIDES if target == "R2O" else (target,)
-            value = sum(orig_umf.get(oxide, 0.0) for oxide in oxides)
+            value = sum(target_umf.get(oxide, 0.0) for oxide in oxides)
             residual = sum(n_ox(oxide) for oxide in oxides) - value * (1.0 if normalized else flux)
             slack = solver.NumVar(0.0, solver.infinity(), f"slack[{target}]")
             solver.Add(slack >= residual)
             solver.Add(slack >= -residual)
             slacks.append(INTERNAL_SLACK_WEIGHTS.get(target, 1.0) * slack)
 
-        return solver, weights, sum(slacks), sum(used[m] for m in mats if m not in core_set), flux
+        return solver, weights, sum(slacks), sum(used[m] for m in mats if m not in core_set), flux, t
 
-    solver, _, error, new_mats, _ = build_model(normalized=True)
+    solver, z, error, new_mats, _, t = build_model(normalized=True)
     solver.Minimize(error)
     if solver.Solve() != pywraplp.Solver.OPTIMAL:
         raise SolverError("MILP infeasible or solver error in stage-1 (slack minimization).")
 
-    error_limit = solver.Objective().Value() + 1e-7
+    error_limit = solver.Objective().Value() + error_margin
     solver.Add(error <= error_limit)
     solver.Minimize(new_mats)
     if solver.Solve() != pywraplp.Solver.OPTIMAL:
         raise SolverError("Solver error in stage-2 (min new materials).")
 
+    if baseline_base_materials is None:
+        inverse_flux = t.solution_value()
+        return {m: amount for m in mats if (amount := z[m].solution_value() / inverse_flux) > 1e-6}
+
     new_limit = round(solver.Objective().Value())
     # With the UMF error budget fixed, clear the denominator and minimize deviation in grams.
-    solver, x, scaled_error, new_mats, flux = build_model(normalized=False)
+    solver, x, scaled_error, new_mats, flux, _ = build_model(normalized=False)
     solver.Add(scaled_error <= error_limit * flux)
     solver.Add(new_mats <= new_limit)
     deviations = []

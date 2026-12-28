@@ -12,6 +12,8 @@ from batch import (
     UMFMetrics,
     calculate_umf_metrics,
     compare_base_umf,
+    compare_target_umf,
+    normalize_target_umf,
     parse_batch_quantity,
     parse_scale_target,
     parse_water_percent,
@@ -24,7 +26,7 @@ from formatting import format_umf_comparison
 from ingredient_api import IngredientResolver, ResolutionResult
 from ontology import OntologyCatalog, StudioMaterial, StudioRecipeLine
 from recipe import Recipe, SourceRecipeLine
-from solver import solve_base_reformulation
+from solver import solve_base_reformulation, solve_target_umf
 from state import MaterialMappings, StudioInventory
 from utils import normalize
 
@@ -248,6 +250,77 @@ class Studio:
         batch.slurry()
         return batch
 
+    def solve_target_umf(
+        self,
+        target_umf: dict[str, float],
+        *,
+        name: str | None = None,
+        source: str = "target-umf",
+        max_materials: int = 6,
+        tolerance: float = DEFAULT_SOLVE_TOLERANCE,
+        weight: str | None = None,
+        anchor: str | None = None,
+        weight_mode: str = "base",
+        water: str | float | None = None,
+        sg: float | None = None,
+        powder_density: float = DEFAULT_POWDER_DENSITY,
+        baseline_materials: dict[str, float] | None = None,
+    ) -> Batch:
+        """Synthesize a studio base from oxide moles, normalizing fluxes to unity."""
+        if weight is not None and anchor is not None:
+            raise ValidationError("Use either --weight or --anchor, not both.")
+        if not math.isfinite(tolerance) or tolerance < 0.0:
+            raise ValidationError("Solve tolerance must be a finite, non-negative number.")
+        if weight_mode not in WEIGHT_MODES:
+            raise ValidationError(f"Unsupported weight mode: {weight_mode}. Use base or total.")
+        if not isinstance(max_materials, int) or max_materials < 1:
+            raise ValidationError("Max materials must be a positive integer.")
+        weight_amount, weight_unit = parse_batch_quantity(weight)
+        anchor_name, anchor_amount, anchor_unit = parse_scale_target(anchor)
+        water_percent = parse_water_percent(water)
+        target = normalize_target_umf(self.db, target_umf)
+        solve_stock = _solve_stock(self.inventory)
+        if not solve_stock:
+            raise SolverError("No available studio materials for target UMF synthesis.")
+
+        if baseline_materials:
+            baseline_mass = sum(baseline_materials.values())
+            if not math.isfinite(baseline_mass) or baseline_mass <= 0 or any(v < 0 for v in baseline_materials.values()):
+                raise ValidationError("Baseline material amounts must be non-negative with a finite, positive sum.")
+            baseline_materials = {mat: 100 * (amount / baseline_mass) for mat, amount in baseline_materials.items()}
+        solved = solve_target_umf(
+            self.db, target, sorted(solve_stock), max_materials, [*self.db.oxides, "R2O"], FLUXES_DEFAULT,
+            baseline_base_materials=baseline_materials or None,
+        )
+        lines = [
+            StudioRecipeLine(
+                name=solve_stock[material].name,
+                contributions=solve_stock[material].contributions,
+                amount=_studio_material_amount_for(solve_stock[material], material, amount),
+                role="base",
+                derivation_reason="target_umf_synthesis",
+            )
+            for material, amount in sorted(solved.items())
+        ]
+        batch = Batch(
+            name=name, source=source, provider="target", lines=lines, mode="target",
+            weight_amount=weight_amount, weight_unit=weight_unit, weight_mode=weight_mode,
+            anchor_name=anchor_name, anchor_amount=anchor_amount, anchor_unit=anchor_unit,
+            water_percent=water_percent, sg=sg, powder_density=powder_density,
+        )
+        comparison = compare_target_umf(self.db, target, batch.materials(), tolerance)
+        batch.umf_comparison = comparison
+        if outside := comparison.outside_tolerance:
+            table = format_umf_comparison(comparison)
+            raise SolverError(
+                f"Solved base UMF is out of tolerance for {', '.join(outside)}.\n{table}",
+                outside_tolerance=outside, comparison=table,
+            )
+        if weight is not None or anchor is not None:
+            batch.scaled_lines()
+        batch.slurry()
+        return batch
+
     def _has_flux(self, materials: dict[str, float]) -> bool:
         moles = self.db.oxide_moles_from_recipe(materials)
         return sum(moles.get(oxide, 0.0) for oxide in FLUXES_DEFAULT) > 0.0
@@ -460,6 +533,19 @@ def _render_strict_batch(
     ), source_base
 
 
+def _solve_stock(inventory: StudioInventory, preferred_stock: set[str] | None = None) -> dict[str, StudioMaterial]:
+    preferred_stock = preferred_stock or set()
+    solve_stock: dict[str, StudioMaterial] = {}
+    for item in sorted(
+        inventory.items,
+        key=lambda item: (item.name not in preferred_stock, item.contributions.get(item.sole_material()) != 1.0, item.name),
+    ):
+        material = item.sole_material()
+        if material is not None and item.supplies_material(material):
+            solve_stock.setdefault(material, item)
+    return solve_stock
+
+
 def _solve_batch(
     resolver: IngredientResolver,
     recipe: Recipe,
@@ -473,14 +559,7 @@ def _solve_batch(
         for line in recipe.lines
         if line.role == "base" and (item := inventory.find_by_name(line.original_name)) is not None
     }
-    solve_stock: Dict[str, StudioMaterial] = {}
-    for item in sorted(
-        inventory.items,
-        key=lambda item: (item.name not in preferred_stock, item.contributions.get(item.sole_material()) != 1.0, item.name),
-    ):
-        material = item.sole_material()
-        if material is not None and item.supplies_material(material):
-            solve_stock.setdefault(material, item)
+    solve_stock = _solve_stock(inventory, preferred_stock)
 
     target_base_materials: Dict[str, float] = {}
     baseline_base_materials: Dict[str, float] = {}

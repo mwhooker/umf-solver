@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-from batch import Batch, Slurry, UMFComparison, UMFMetrics, calculate_umf_metrics, water_percent_for_sg
+from batch import (
+    Batch,
+    Slurry,
+    UMFComparison,
+    UMFMetrics,
+    calculate_umf_metrics,
+    calculate_umf_metrics_from_umf,
+    compare_target_umf,
+    normalize_target_umf,
+    water_percent_for_sg,
+)
 from blends import BlendPoint, line_blend, triaxial_blend
 from cli import main
 from errors import DatabaseError, RecipeImportError, ResolutionError, SolverError, UmfError, ValidationError
@@ -10,7 +20,8 @@ from studio import RecipeInspection, Studio
 __all__ = [
     "Batch", "BlendPoint", "DatabaseError", "Recipe", "RecipeImportError", "RecipeInspection", "ResolutionError",
     "Slurry", "SolverError", "Studio", "UMFComparison", "UMFMetrics", "UmfError", "ValidationError", "calculate_umf_metrics",
-    "line_blend", "main", "triaxial_blend", "water_percent_for_sg",
+    "calculate_umf_metrics_from_umf", "compare_target_umf", "line_blend", "main", "normalize_target_umf",
+    "triaxial_blend", "water_percent_for_sg",
 ]
 
 

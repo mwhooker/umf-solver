@@ -61,6 +61,18 @@ Every batch reports its **dry total** (base plus additions). Add `--water PERCEN
 
 Any part of a stock material not listed in its contributions is treated as water: it is left out of the dry weight and counts toward the requested water, and the output shows how much is left to add. A request for less water than the stock solutions already contain is rejected. Without `--weight` or `--anchor`, weights are in parts and mL and volume are omitted.
 
+## Target: synthesize from a target UMF
+
+```bash
+uv run umf target --oxide SiO2=3.5 --oxide Al2O3=0.4 --oxide CaO=0.7 --oxide K2O=0.3 \
+  --weight 500g --water 70%
+uv run umf target --from glaze.txt --oxide B2O3=0.1 --al2o3 0.4 --sio2-al2o3 8 --umf
+```
+
+Stock the materials you want to use before solving. Oxide names are case-insensitive. All oxide amounts are divided by their total flux moles if the flux sum is not 1. With `--from`, the starting chemistry is the recipe's dry base UMF; additions are not carried into the synthesized batch. Explicit oxide values override that chemistry before normalization. `--sio2` and `--al2o3` override those oxides, and `--sio2-al2o3` adjusts silica to the requested molar ratio unless you supplied `--sio2`, in which case it adjusts alumina. Don't combine the ratio with both shortcuts.
+
+The command prints the batch and compares the normalized target and result, including glaze metrics. Target LOI is undefined because oxide moles alone don't give the raw materials' firing loss. `--umf` adds the full result UMF table. Use `--max-materials` to limit the number of ingredients (default 6). The solver rejects batches outside `--tolerance` (default 0.25 times the larger of 1 or the target UMF for each oxide or R2O), including excess oxides omitted from the target. Scaling and slurry options work the same as for `batch`.
+
 ## Blend: test between source recipes
 
 ```bash
@@ -106,6 +118,16 @@ except UmfError as exc:
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
+
+Use `Studio.solve_target_umf` to make a batch directly from oxide moles:
+
+```python
+batch = studio.solve_target_umf(
+    {"SiO2": 3.5, "Al2O3": 0.4, "CaO": 0.7, "K2O": 0.3},
+    weight="500g", max_materials=5, tolerance=0.1,
+)
+print(batch.umf_comparison)
+```
 
 Use the blend functions with `Recipe` objects, paths, or URL strings:
 
