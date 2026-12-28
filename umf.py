@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 from batch import (
     Batch,
+    OxideAnalysis,
     Slurry,
     UMFComparison,
     UMFMetrics,
+    calculate_oxide_analysis,
     calculate_umf_metrics,
     calculate_umf_metrics_from_umf,
     compare_target_umf,
@@ -19,9 +21,11 @@ from studio import RecipeInspection, Studio
 
 
 __all__ = [
-    "Batch", "BlendPoint", "DatabaseError", "Recipe", "RecipeImportError", "RecipeInspection", "RecipeLibrary", "ResolutionError",
-    "Slurry", "SolverError", "Studio", "UMFComparison", "UMFMetrics", "UmfError", "ValidationError", "calculate_umf_metrics",
-    "calculate_umf_metrics_from_umf", "compare_target_umf", "line_blend", "main", "normalize_target_umf",
+    "Batch", "BlendPoint", "DatabaseError", "OxideAnalysis", "Recipe", "RecipeImportError", "RecipeInspection",
+    "RecipeLibrary", "ResolutionError", "Slurry", "SolverError", "Studio", "UMFComparison", "UMFMetrics",
+    "UmfError", "ValidationError",
+    "calculate_oxide_analysis", "calculate_umf_metrics", "calculate_umf_metrics_from_umf",
+    "compare_target_umf", "line_blend", "main", "normalize_target_umf",
     "triaxial_blend", "water_percent_for_sg",
 ]
 

@@ -32,9 +32,12 @@ Use a canonical DB name to add it directly, or give your stock its own label. A 
 uv run umf inspect https://digitalfire.com/recipe/g1214m
 uv run umf inspect https://glazy.org/recipes/3262
 uv run umf inspect glaze.txt --umf --save recipes/glaze.source.json
+uv run umf inspect glaze.txt --analysis
 ```
 
 Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text, and legacy `material,parts` CSV.
+
+Use `--analysis` to show UMF, Mole %, and Weight % side-by-side and report formula weight (g/mol of the flux-normalized formula). Mole and weight percentages each total 100% of the modeled fired oxides, excluding any loss on ignition.
 
 `umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, base versus addition roles, and any available firing metadata: cone or range, atmosphere, surface, transparency, tags, and notes. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page. Saved recipe JSON without metadata still loads.
 
@@ -100,9 +103,18 @@ The input recipes accept the same files and URLs as `inspect`. A five-step line 
 
 Each corner's positive dry base total is scaled to 100 parts, and its additions are scaled by the same factor. A corner without a positive base total is left unscaled. The calculators mix those normalized amounts by corner weight, keeping the base and additions separate. Use `--umf` to show the UMF and glaze metrics for each blended base; additions do not contribute to the chemistry. The oxide moles mix proportionally, but UMF values are recalculated using each point's total flux moles, not averaged from the corners.
 
+## Compare: see what's different between source recipes
+
+```bash
+uv run umf compare glaze-a.txt glaze-b.txt
+uv run umf compare glaze-a.txt glaze-b.txt recipes/glaze-c.source.json --analysis
+```
+
+Compare accepts two or more sources in the same formats as `inspect`. It shows ingredients, dry-base UMF, and glaze metrics side-by-side. With `--analysis`, it also compares Mole %, Weight %, and formula weight. Each delta is the later recipe's value minus the first recipe's value; percentage deltas are in percentage points. Ingredient amounts are shown per 100 parts of dry base (additions are scaled by the same factor and shown separately). Recipes without a positive base total are left unscaled. Additions do not contribute to chemistry. Undefined numbers are shown as `—`; a nonempty oxide analysis with no flux cannot be normalized to UMF.
+
 ## Glaze chemistry metrics
 
-`inspect --umf`, `batch --umf`, and the blend commands with `--umf` include the following metrics for the dry base (excluding additions and stock-solution liquid). The batch comparison shows both source and result values; these metrics do not affect the solver's tolerance check.
+`inspect --umf`, `inspect --analysis`, `compare`, `batch --umf`, and the blend commands with `--umf` include the following metrics for the dry base (excluding additions and stock-solution liquid). The batch comparison shows both source and result values; these metrics do not affect the solver's tolerance check.
 
 - **SiO2:Al2O3** and **R2O:RO** are molar ratios. R2O sums Li2O, Na2O and K2O; RO sums MgO, CaO, SrO, BaO and ZnO. A zero or near-zero denominator gives `nan` (undefined).
 - **Seger groups:** The bundled database includes P2O5, ZrO2, SnO2, CoO, CuO, MnO, NiO and Cr2O3. The summary includes P2O5 and the opacifiers ZrO2 and SnO2 in the RO2 (glass former/opacifier) group and the five colorant oxides in Other. They do not count toward flux unity. This keeps the solver's existing flux set rather than adopting broader traditional or extended groups.
@@ -136,6 +148,15 @@ except UmfError as exc:
 `studio.library` is a `RecipeLibrary` with `save(recipe, name=...)`, `list()`, `get(name)`, `search(...)`, and `remove(name)`.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
+
+```python
+from umf import OxideAnalysis, calculate_oxide_analysis
+
+analysis: OxideAnalysis = calculate_oxide_analysis(studio.db, {"Custer": 40, "Flint": 30, "Whiting": 20, "EPK": 10})
+print(analysis.umf, analysis.mole_percent, analysis.weight_percent, analysis.formula_weight)
+```
+
+`calculate_oxide_analysis(db, materials)` takes canonical dry-base material amounts. It returns empty oxide maps and zero formula weight if there are no modeled oxides, and raises `DatabaseError` for a nonempty analysis without flux. Formula weight is the sum of each UMF coefficient times its oxide's molar mass.
 
 Use `Studio.solve_target_umf` to make a batch directly from oxide moles:
 
