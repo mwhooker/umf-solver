@@ -35,11 +35,27 @@ uv run umf inspect glaze.txt --umf --save recipes/glaze.source.json
 uv run umf inspect glaze.txt --analysis
 ```
 
-Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text (including Glazy exports), and legacy `material,parts` CSV.
+Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text, and legacy `material,parts` CSV.
 
 Use `--analysis` to show UMF, Mole %, and Weight % side-by-side and report formula weight (g/mol of the flux-normalized formula). Mole and weight percentages each total 100% of the modeled fired oxides, excluding any loss on ignition.
 
-`umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, and base versus addition roles. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page.
+`umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, base versus addition roles, and any available firing metadata: cone or range, atmosphere, surface, transparency, tags, and notes. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page. Saved recipe JSON without metadata still loads.
+
+## Library: keep studio recipes locally
+
+```bash
+uv run umf library save glaze.txt --name "Clear Base" --cone 6 --atmosphere oxidation \
+  --surface glossy --transparency transparent --tag clear --tag tested --notes "Tested on stoneware"
+uv run umf library list
+uv run umf library show "Clear Base" --umf
+uv run umf library search --cone 6 --atmosphere oxidation --tag clear --material Silica
+uv run umf library search --stull glossy --min-coe 50 --max-coe 80 --min-ratio 6 --max-ratio 12
+uv run umf library remove "Clear Base"
+```
+
+The library stores source recipes as JSON under `<state_dir>/recipes/`. It uses the same studio selection as the other commands (`umf --studio DIR library …` or `UMF_STATE_DIR`). `save` accepts the same recipe URLs and files as `inspect`. It uses the imported recipe name unless overridden. Saving under the same name replaces that entry; name lookup is case-insensitive. Metadata options override individual fields, and repeatable `--tag` adds tags to any imported tags.
+
+Search combines filters with AND, including repeated tags. Text matching is case-insensitive. Cone ranges match the stored range, e.g. `--cone 5-6`, and material filters match an original ingredient name in the base or additions. Chemistry filters use the source dry base and studio aliases, not studio stock. Numeric bounds are inclusive: COE is in 10⁻⁷/°C and ratio means molar SiO2:Al2O3. Chemistry searches omit recipes with unresolved base ingredients and recipes whose requested numeric metric is undefined.
 
 ## Batch: make a weighable recipe
 
@@ -101,8 +117,8 @@ Compare accepts two or more sources in the same formats as `inspect`. It shows i
 `inspect --umf`, `inspect --analysis`, `compare`, `batch --umf`, and the blend commands with `--umf` include the following metrics for the dry base (excluding additions and stock-solution liquid). The batch comparison shows both source and result values; these metrics do not affect the solver's tolerance check.
 
 - **SiO2:Al2O3** and **R2O:RO** are molar ratios. R2O sums Li2O, Na2O and K2O; RO sums MgO, CaO, SrO, BaO and ZnO. A zero or near-zero denominator gives `nan` (undefined).
-- **Seger groups:** The bundled database includes P2O5, ZrO2, SnO2, CoO, CuO, MnO, NiO and Cr2O3. The summary includes P2O5 and the opacifiers ZrO2 and SnO2 in the RO2 (glass former/opacifier) group and the five colorant oxides in Other. They do not count toward flux unity. This keeps the solver's existing flux set rather than adopting all of Glazy's traditional or extended groups.
-- **Stull region:** Uses flux-normalized SiO2 (x) and Al2O3 (y) in the [Glazy Stull overlay](https://derekphilipau.github.io/ceramic-chemistry-visualization/charts/) to report matte, satin (semi-matte), glossy, or unmelted (unfused or under-fired). The separate crazing region can overlap these surfaces. Metrics report `undefined` for missing or non-finite coordinates, zero flux, or points outside the chart (SiO2 0.6–7.2, Al2O3 0.08–1.0). The chart is a guide for a cone 11 glaze with 0.3 K2O and 0.7 CaO in unity, not a guarantee of finish, firing temperature, or clay-body fit.
+- **Seger groups:** The bundled database includes P2O5, ZrO2, SnO2, CoO, CuO, MnO, NiO and Cr2O3. The summary includes P2O5 and the opacifiers ZrO2 and SnO2 in the RO2 (glass former/opacifier) group and the five colorant oxides in Other. They do not count toward flux unity. This keeps the solver's existing flux set rather than adopting broader traditional or extended groups.
+- **Stull region:** Uses flux-normalized SiO2 (x) and Al2O3 (y) in the [Stull overlay](https://derekphilipau.github.io/ceramic-chemistry-visualization/charts/) to report matte, satin (semi-matte), glossy, or unmelted (unfused or under-fired). The separate crazing region can overlap these surfaces. Metrics report `undefined` for missing or non-finite coordinates, zero flux, or points outside the chart (SiO2 0.6–7.2, Al2O3 0.08–1.0). The chart is a guide for a cone 11 glaze with 0.3 K2O and 0.7 CaO in unity, not a guarantee of finish, firing temperature, or clay-body fit.
 - **Loss on ignition (LOI, %):** `sum(dry_amount * material_LOI) / sum(dry_amount)`, where `material_LOI = max(0, 100 - sum(modeled oxide wt%))`. The bundled `umf_data/data.csv` has no explicit LOI column. Its `Total` usually matches the oxide sum, but is blank for Rutile and differs by 0.01 for two other materials, so the calculation uses the oxide columns directly (blank entries contribute zero). Totals above 100% contribute zero LOI. This is a mass-deficit estimate; any unreported oxides also look like loss.
 - **Coefficient of expansion (COE, in units of 10⁻⁷ per degree Celsius, displayed as `x 10^-7/C`):** linear fired-glaze estimate using [Ron Roy's supplemented English & Turner factors](https://www.brackers.com/wp-content/uploads/2013/04/2013-glaze-course-book-2.pdf). Normalize the fired oxide weights to 100 wt%, multiply each oxide's percentage by its factor, sum the products, then divide by 10 to convert the table's 10⁻⁸/°C to 10⁻⁷/°C. COE is undefined if there are no fired oxides or a present oxide has no factor. The source table cautions that its negative B2O3 factor is for glazes below 15 wt% B2O3. Use COE to compare glazes, not as a substitute for measuring expansion or testing glaze fit.
 
@@ -128,6 +144,8 @@ except UmfError as exc:
 ```
 
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
+
+`studio.library` is a `RecipeLibrary` with `save(recipe, name=...)`, `list()`, `get(name)`, `search(...)`, and `remove(name)`.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
 

@@ -7,7 +7,7 @@ from db import OxideDB
 from errors import DatabaseError
 
 
-class TestGlazyOxides(unittest.TestCase):
+class TestExpandedOxides(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.db = OxideDB.load(Path(__file__).resolve().parents[1] / "umf_data" / "data.csv")
