@@ -4,7 +4,7 @@ import math
 import re
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 from constants import (
     COE_MODEL,
@@ -85,6 +85,7 @@ class UMFComparison:
     rows: list[UMFComparisonRow]
     source_metrics: UMFMetrics | None = None
     result_metrics: UMFMetrics | None = None
+    source_label: str = "source"
 
     @property
     def outside_tolerance(self) -> list[str]:
@@ -387,19 +388,52 @@ def classify_stull(sio2_umf: float | None, al2o3_umf: float | None) -> tuple[str
     return region, "; ".join(notes)
 
 
+def normalize_target_umf(
+    db: OxideDB, target_umf: dict[str, float], fluxes: Sequence[str] = FLUXES_DEFAULT,
+) -> dict[str, float]:
+    """Validate oxide mole amounts and normalize them to a unit flux sum."""
+    if not target_umf:
+        raise ValidationError("Target UMF must include at least one oxide.")
+    oxide_names = {oxide.casefold(): oxide for oxide in db.oxides}
+    normalized = {}
+    for name, value in target_umf.items():
+        oxide = oxide_names.get(name.strip().casefold())
+        if oxide is None:
+            raise ValidationError(f"Unknown target oxide: {name}")
+        if not math.isfinite(value) or value < 0:
+            raise ValidationError(f"Target {oxide} must be finite and non-negative.")
+        normalized[oxide] = value
+    flux_sum = sum(normalized.get(oxide, 0.0) for oxide in fluxes)
+    if not math.isfinite(flux_sum) or flux_sum <= 0:
+        raise ValidationError("Target UMF must have a finite, positive flux sum.")
+    result = {oxide: value / flux_sum for oxide, value in normalized.items()}
+    if not all(math.isfinite(value) for value in result.values()):
+        raise ValidationError("Normalized target oxide values must be finite.")
+    return result
+
+
 def calculate_umf_metrics(db: OxideDB, materials: dict[str, float]) -> UMFMetrics:
     """Calculate glaze metrics from canonical dry-base amounts."""
     return _umf_metrics(db, materials, db.oxide_moles_from_recipe(materials))
 
 
 def _umf_metrics(db: OxideDB, materials: dict[str, float], moles: dict[str, float]) -> UMFMetrics:
-    groups = seger_group_sums(moles)
     # Weight each material's estimated LOI by its share of the dry base.
     loi = safe_div(
         sum(amount * db.material_loi(mat) for mat, amount in materials.items() if amount),
         sum(materials.values()),
     )
-    oxide_weights = {oxide: amount * db.mw[oxide] for oxide, amount in moles.items()}
+    return _chemistry_metrics(db, moles, loi)
+
+
+def calculate_umf_metrics_from_umf(db: OxideDB, umf: dict[str, float]) -> UMFMetrics:
+    """Calculate target chemistry metrics; LOI is not known from oxide moles."""
+    return _chemistry_metrics(db, umf, math.nan)
+
+
+def _chemistry_metrics(db: OxideDB, moles: dict[str, float], loi: float) -> UMFMetrics:
+    groups = seger_group_sums(moles)
+    oxide_weights = {oxide: amount * db.mw[oxide] for oxide, amount in moles.items() if amount}
     # Normalize fired oxides to 100 wt%, then convert 10⁻⁸ to 10⁻⁷/°C.
     coe = safe_div(
         10 * sum(weight * ENGLISH_TURNER_COE_FACTORS.get(oxide, math.nan) for oxide, weight in oxide_weights.items()),
@@ -431,6 +465,29 @@ def compare_base_umf(
     result_moles = db.oxide_moles_from_recipe(result)
     source_umf, _ = db.umf_from_moles(source_moles, FLUXES_DEFAULT)
     result_umf, _ = db.umf_from_moles(result_moles, FLUXES_DEFAULT)
+    return UMFComparison(
+        _umf_comparison_rows(source_umf, result_umf, tolerance),
+        _umf_metrics(db, source, source_moles), _umf_metrics(db, result, result_moles),
+    )
+
+
+def compare_target_umf(
+    db: OxideDB, target_umf: dict[str, float], result: dict[str, float], tolerance: float,
+) -> UMFComparison:
+    """Compare a normalized target to canonical dry-base material amounts."""
+    result_moles = db.oxide_moles_from_recipe(result)
+    result_umf, _ = db.umf_from_moles(result_moles, FLUXES_DEFAULT)
+    return UMFComparison(
+        _umf_comparison_rows(target_umf, result_umf, tolerance),
+        calculate_umf_metrics_from_umf(db, target_umf), _umf_metrics(db, result, result_moles),
+        source_label="target",
+    )
+
+
+def _umf_comparison_rows(
+    source_umf: dict[str, float], result_umf: dict[str, float], tolerance: float,
+) -> list[UMFComparisonRow]:
+    source_umf = dict(source_umf)
     source_umf["R2O"] = sum(source_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
     result_umf["R2O"] = sum(result_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
 
@@ -441,4 +498,4 @@ def compare_base_umf(
         error = abs(source_value - result_value)
         limit = tolerance * max(1.0, abs(source_value))
         rows.append(UMFComparisonRow(oxide, source_value, result_value, error, limit))
-    return UMFComparison(rows, _umf_metrics(db, source, source_moles), _umf_metrics(db, result, result_moles))
+    return rows

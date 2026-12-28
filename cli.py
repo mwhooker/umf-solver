@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
 from batch import WEIGHT_MODES, oxide_order, umf_table_rows
 from blends import line_blend, triaxial_blend
-from constants import DEFAULT_POWDER_DENSITY
+from constants import DEFAULT_POWDER_DENSITY, FLUXES_DEFAULT
 from errors import UmfError, ValidationError
 from formatting import (
     describe_studio_material,
@@ -113,6 +114,91 @@ def _blend(studio: Studio, args: argparse.Namespace) -> None:
     print(format_blend(points))
 
 
+def _target(studio: Studio, args: argparse.Namespace) -> None:
+    if not args.from_recipe and not args.oxide:
+        raise ValidationError("Specify --from RECIPE or at least one --oxide OXIDE=MOLES.")
+    for flag, value in (("--sio2", args.sio2), ("--al2o3", args.al2o3)):
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValidationError(f"{flag} must be finite and non-negative.")
+    ratio = args.sio2_al2o3
+    if ratio is not None:
+        if not math.isfinite(ratio) or ratio <= 0:
+            raise ValidationError("--sio2-al2o3 must be finite and positive.")
+        if args.sio2 is not None and args.al2o3 is not None:
+            raise ValidationError("Cannot combine --sio2-al2o3 with both --sio2 and --al2o3.")
+
+    overrides = {}
+    for raw in args.oxide:
+        oxide, separator, amount = raw.partition("=")
+        try:
+            value = float(amount)
+        except ValueError as exc:
+            raise ValidationError(f"Invalid oxide target '{raw}'. Use --oxide OXIDE=MOLES.") from exc
+        if not separator or not oxide.strip():
+            raise ValidationError(f"Invalid oxide target '{raw}'. Use --oxide OXIDE=MOLES.")
+        if not math.isfinite(value) or value < 0:
+            raise ValidationError(f"Target {oxide.strip()} must be finite and non-negative.")
+        overrides[oxide.strip().casefold()] = value
+
+    recipe, baseline = None, None
+    target = {}
+    if args.from_recipe:
+        recipe = Recipe.load(args.from_recipe)
+        baseline = studio._source_umf_materials(recipe)
+        source_moles = studio.db.oxide_moles_from_recipe(baseline)
+        source_umf, _ = studio.db.umf_from_moles(source_moles, FLUXES_DEFAULT)
+        target = {oxide.casefold(): value for oxide, value in source_umf.items()}
+    target.update(overrides)
+    if args.sio2 is not None:
+        target["sio2"] = args.sio2
+    if args.al2o3 is not None:
+        target["al2o3"] = args.al2o3
+    if ratio is not None:
+        if args.sio2 is not None:
+            target["al2o3"] = args.sio2 / ratio
+        elif (al2o3 := target.get("al2o3", 0.0)) > 0:
+            target["sio2"] = ratio * al2o3
+        else:
+            raise ValidationError("--sio2-al2o3 requires positive Al2O3 unless --sio2 is supplied.")
+
+    batch = studio.solve_target_umf(
+        target, name=recipe.name if recipe else None, source=recipe.source if recipe else "target-umf",
+        baseline_materials=baseline, max_materials=args.max_materials, tolerance=args.tolerance,
+        weight=args.weight, anchor=args.anchor, weight_mode=args.weight_mode,
+        water=args.water, sg=args.sg, powder_density=args.powder_density,
+    )
+    output = [format_batch(batch)]
+    if batch.umf_comparison is not None:
+        output.append(format_umf_comparison(batch.umf_comparison))
+    if args.umf:
+        rows, flux_moles = umf_table_rows(studio.db, batch.materials())
+        output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles, batch.umf_metrics(studio.db)))
+    print("\n\n".join(output))
+
+
+def _add_batch_options(parser: argparse.ArgumentParser, source_label: str) -> None:
+    scaling = parser.add_mutually_exclusive_group()
+    scaling.add_argument("--weight", metavar="QUANTITY")
+    scaling.add_argument("--anchor", metavar="NAME=QUANTITY")
+    parser.add_argument(
+        "--weight-mode", choices=WEIGHT_MODES, default="base",
+        help="What --weight measures: the dry base, with additions extra, or all dry ingredients (default: %(default)s).",
+    )
+    liquid = parser.add_mutually_exclusive_group()
+    liquid.add_argument("--water", metavar="PERCENT", help="Water as a percentage of dry weight, e.g. 70 or 70%%.")
+    liquid.add_argument("--sg", type=float, help="Target slurry specific gravity, e.g. 1.48.")
+    parser.add_argument(
+        "--powder-density", type=float, default=DEFAULT_POWDER_DENSITY,
+        help="Dry powder density in g/cm³ for specific gravity and volume (default: %(default)s).",
+    )
+    parser.add_argument("--max-materials", type=int, default=6)
+    parser.add_argument(
+        "--tolerance", type=float, default=DEFAULT_SOLVE_TOLERANCE,
+        help=f"Solve error limit per oxide or R2O: this value times max(1, {source_label} UMF) (default: %(default)s).",
+    )
+    parser.add_argument("--umf", action="store_true")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="umf")
     parser.add_argument(
@@ -161,27 +247,17 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("source")
     batch.add_argument("--strict", action="store_true", help="Use 1:1 stock matching rather than rebalancing UMF.")
     batch.add_argument("--swap", action="append", metavar="FROM=TO")
-    scaling = batch.add_mutually_exclusive_group()
-    scaling.add_argument("--weight", metavar="QUANTITY")
-    scaling.add_argument("--anchor", metavar="NAME=QUANTITY")
-    batch.add_argument(
-        "--weight-mode", choices=WEIGHT_MODES, default="base",
-        help="What --weight measures: the dry base, with additions extra, or all dry ingredients (default: %(default)s).",
-    )
-    liquid = batch.add_mutually_exclusive_group()
-    liquid.add_argument("--water", metavar="PERCENT", help="Water as a percentage of dry weight, e.g. 70 or 70%%.")
-    liquid.add_argument("--sg", type=float, help="Target slurry specific gravity, e.g. 1.48.")
-    batch.add_argument(
-        "--powder-density", type=float, default=DEFAULT_POWDER_DENSITY,
-        help="Dry powder density in g/cm³ for specific gravity and volume (default: %(default)s).",
-    )
-    batch.add_argument("--max-materials", type=int, default=6)
-    batch.add_argument(
-        "--tolerance", type=float, default=DEFAULT_SOLVE_TOLERANCE,
-        help="Solve error limit per oxide or R2O: this value times max(1, source UMF) (default: %(default)s).",
-    )
-    batch.add_argument("--umf", action="store_true")
+    _add_batch_options(batch, "source")
     batch.set_defaults(func=_batch)
+
+    target = commands.add_parser("target", help="Synthesize a studio batch from target oxide moles.")
+    target.add_argument("--oxide", action="append", default=[], metavar="OXIDE=MOLES", help="Set a target oxide amount.")
+    target.add_argument("--from", dest="from_recipe", metavar="RECIPE", help="Start from an existing recipe's base UMF.")
+    target.add_argument("--sio2", type=float, help="Override target silica.")
+    target.add_argument("--al2o3", type=float, help="Override target alumina.")
+    target.add_argument("--sio2-al2o3", type=float, help="Set the target molar silica-to-alumina ratio.")
+    _add_batch_options(target, "target")
+    target.set_defaults(func=_target)
 
     blend = commands.add_parser("blend", help="Blend source recipes by dry base weight.")
     blend_types = blend.add_subparsers(dest="blend_type", required=True)

@@ -35,7 +35,9 @@ uv run umf inspect glaze.txt --umf --save recipes/glaze.source.json
 uv run umf inspect glaze.txt --analysis
 ```
 
-Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. Use `--analysis` instead to show UMF, Mole %, and Weight % side-by-side and report formula weight (g/mol of the flux-normalized formula). Mole and weight percentages each total 100% of the modeled fired oxides, excluding any loss on ignition. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text (including Glazy exports), and legacy `material,parts` CSV.
+Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text (including Glazy exports), and legacy `material,parts` CSV.
+
+Use `--analysis` to show UMF, Mole %, and Weight % side-by-side and report formula weight (g/mol of the flux-normalized formula). Mole and weight percentages each total 100% of the modeled fired oxides, excluding any loss on ignition.
 
 `umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, and base versus addition roles. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page.
 
@@ -61,6 +63,18 @@ Every batch reports its **dry total** (base plus additions). Add `--water PERCEN
 `--sg` uses Brongniart's formula, `dry = (SG - 1) * D / (D - 1) * volume`, where `D` is the dry powder density (`--powder-density`, default 2.6 g/cm³). Solving for water gives `water / dry = (D - SG) / (D * (SG - 1))`, so SG must be greater than 1.0 and less than `D`. Volume is `dry / D + water`, with water at 1 g/mL. It is an estimate: check the real bucket with a hydrometer or by weighing a known volume, and hold some water back.
 
 Any part of a stock material not listed in its contributions is treated as water: it is left out of the dry weight and counts toward the requested water, and the output shows how much is left to add. A request for less water than the stock solutions already contain is rejected. Without `--weight` or `--anchor`, weights are in parts and mL and volume are omitted.
+
+## Target: synthesize from a target UMF
+
+```bash
+uv run umf target --oxide SiO2=3.5 --oxide Al2O3=0.4 --oxide CaO=0.7 --oxide K2O=0.3 \
+  --weight 500g --water 70%
+uv run umf target --from glaze.txt --oxide B2O3=0.1 --al2o3 0.4 --sio2-al2o3 8 --umf
+```
+
+Stock the materials you want to use before solving. Oxide names are case-insensitive. All oxide amounts are divided by their total flux moles if the flux sum is not 1. With `--from`, the starting chemistry is the recipe's dry base UMF; additions are not carried into the synthesized batch. Explicit oxide values override that chemistry before normalization. `--sio2` and `--al2o3` override those oxides, and `--sio2-al2o3` adjusts silica to the requested molar ratio unless you supplied `--sio2`, in which case it adjusts alumina. Don't combine the ratio with both shortcuts.
+
+The command prints the batch and compares the normalized target and result, including glaze metrics. Target LOI is undefined because oxide moles alone don't give the raw materials' firing loss. `--umf` adds the full result UMF table. Use `--max-materials` to limit the number of ingredients (default 6). The solver rejects batches outside `--tolerance` (default 0.25 times the larger of 1 or the target UMF for each oxide or R2O), including excess oxides omitted from the target. Scaling and slurry options work the same as for `batch`.
 
 ## Blend: test between source recipes
 
@@ -125,6 +139,16 @@ print(analysis.umf, analysis.mole_percent, analysis.weight_percent, analysis.for
 ```
 
 `calculate_oxide_analysis(db, materials)` takes canonical dry-base material amounts. It returns empty oxide maps and zero formula weight if there are no modeled oxides, and raises `DatabaseError` for a nonempty analysis without flux. Formula weight is the sum of each UMF coefficient times its oxide's molar mass.
+
+Use `Studio.solve_target_umf` to make a batch directly from oxide moles:
+
+```python
+batch = studio.solve_target_umf(
+    {"SiO2": 3.5, "Al2O3": 0.4, "CaO": 0.7, "K2O": 0.3},
+    weight="500g", max_materials=5, tolerance=0.1,
+)
+print(batch.umf_comparison)
+```
 
 Use the blend functions with `Recipe` objects, paths, or URL strings:
 
