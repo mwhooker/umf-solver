@@ -9,8 +9,8 @@ GRAMS_PER_UNIT = {"g": 1.0, "kg": 1000.0, "oz": 28.349523125, "lb": 453.59237}
 
 COE_MODEL = "English & Turner (supplemented)"
 COE_UNITS = "x 10^-7/C"
-# Linear expansion factors in 10⁻⁸/°C per oxide wt%, including supplemental
-# Li2O, Fe2O3, and TiO2 values from Ron Roy's 2013 Glaze Doctor course table.
+# Linear expansion factors in 10⁻⁸/°C per oxide wt% from Ron Roy's 2013
+# Glaze Doctor course table. Its manganese factor is for MnO2, not MnO.
 # https://www.brackers.com/wp-content/uploads/2013/04/2013-glaze-course-book-2.pdf
 ENGLISH_TURNER_COE_FACTORS = {
     "SiO2": 0.50,
@@ -26,6 +26,9 @@ ENGLISH_TURNER_COE_FACTORS = {
     "ZnO": 7.00,
     "Fe2O3": 10.40,
     "TiO2": 10.60,
+    "P2O5": 7.45,
+    "ZrO2": 2.30,
+    "SnO2": 3.65,
 }
 
 INTERNAL_SLACK_WEIGHTS = {"SiO2": 3.0, "Al2O3": 3.0, "B2O3": 2.0, "CaO": 2.0, "R2O": 2.0}

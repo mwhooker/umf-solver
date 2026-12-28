@@ -37,11 +37,15 @@ def describe_resolution(match: ResolutionResult) -> str:
 
 
 def _metric_rows(metrics: UMFMetrics) -> list[tuple[str, str]]:
+    stull = metrics.stull_region
+    if metrics.stull_notes:
+        stull = f"{stull} ({metrics.stull_notes})"
     return [
         ("SiO2:Al2O3", f"{metrics.sio2_al2o3:.6f}"),
         ("R2O:RO", f"{metrics.r2o_ro:.6f}"),
         ("LOI (%)", f"{metrics.loi:.6f}"),
         (f"COE ({metrics.coe_model}, {metrics.coe_units})", f"{metrics.coe:.6f}"),
+        ("Stull region", stull),
     ]
 
 

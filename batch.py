@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
@@ -23,7 +24,12 @@ from utils import norm_key, normalize
 WEIGHT_MODES = ("base", "total")
 SEGER_RO = ["MgO", "CaO", "SrO", "BaO", "ZnO"]
 SEGER_R2O3 = ["Al2O3", "B2O3", "Fe2O3"]
-SEGER_RO2 = ["SiO2", "TiO2"]
+SEGER_RO2 = ["SiO2", "TiO2", "P2O5", "ZrO2", "SnO2"]
+SEGER_OTHER = ["CoO", "CuO", "MnO", "NiO", "Cr2O3"]
+
+_STULL_CRAZING_SILICA = (1.67, 2.1, 2.38, 2.7, 3.3, 3.9, 4.2, 5.4, 7.2)
+_STULL_CRAZING_ALUMINA = (1.0, 0.50, 0.25, 0.23, 0.25, 0.28, 0.29, 0.49, 0.615)
+
 UNIT_ALIASES = {
     "g": "g",
     "gram": "g",
@@ -43,7 +49,7 @@ UNIT_ALIASES = {
 
 @dataclass(frozen=True)
 class UMFMetrics:
-    """Molar glaze ratios, estimated dry-base LOI (%), and estimated fired COE."""
+    """Molar glaze ratios, estimated LOI and COE, and Stull chart placement."""
 
     sio2_al2o3: float
     r2o_ro: float
@@ -51,6 +57,8 @@ class UMFMetrics:
     coe: float
     coe_model: str = COE_MODEL
     coe_units: str = COE_UNITS
+    stull_region: str = "undefined"
+    stull_notes: str = ""
 
 
 @dataclass
@@ -293,6 +301,7 @@ def seger_group_sums(umf: Dict[str, float]) -> Dict[str, float]:
         "R2O": sum(umf.get(oxide, 0.0) for oxide in R2O_OXIDES),
         "R2O3": sum(umf.get(oxide, 0.0) for oxide in SEGER_R2O3),
         "RO2": sum(umf.get(oxide, 0.0) for oxide in SEGER_RO2),
+        "Other": sum(umf.get(oxide, 0.0) for oxide in SEGER_OTHER),
     }
 
 
@@ -302,8 +311,53 @@ def safe_div(numerator: float, denominator: float) -> float:
     return numerator / denominator
 
 
+def classify_stull(sio2_umf: float | None, al2o3_umf: float | None) -> tuple[str, str]:
+    """Return the surface region and any notes from the Glazy Stull overlay."""
+    if sio2_umf is None or al2o3_umf is None or not (
+        math.isfinite(sio2_umf) and math.isfinite(al2o3_umf)
+    ):
+        return "undefined", ""
+    if not (0.6 <= sio2_umf <= 7.2 and 0.08 <= al2o3_umf <= 1.0):
+        return "undefined", "outside the Stull chart"
+
+    # Glazy's redraw of Stull chart 1 (cone 11, 0.3 K2O : 0.7 CaO).
+    unfused = 0.42 + (sio2_umf - 0.6) * (1.0 - 0.42) / (2.8 - 0.6)
+    underfired = 0.08 + (sio2_umf - 2.4) * (0.65 - 0.08) / (7.2 - 2.4)
+    matte = 0.08 + (sio2_umf - 0.6) * (1.0 - 0.08) / (4.0 - 0.6)
+    satin = 0.242 + (sio2_umf - 1.2) * (1.0 - 0.242) / (5.0 - 1.2)
+
+    notes = []
+    if al2o3_umf >= unfused or math.isclose(al2o3_umf, unfused):
+        region = "unmelted"
+        notes.append("high-alumina unfused region or boundary")
+    elif al2o3_umf <= underfired or math.isclose(al2o3_umf, underfired):
+        region = "unmelted"
+        notes.append("high-silica under-fired region or boundary")
+    elif al2o3_umf >= matte:
+        region = "matte"
+    elif al2o3_umf >= satin:
+        region = "satin"
+    else:
+        region = "glossy"
+
+    upper = bisect_right(_STULL_CRAZING_SILICA, sio2_umf)
+    if upper == 0:
+        crazing = _STULL_CRAZING_ALUMINA[0]
+    elif upper == len(_STULL_CRAZING_SILICA):
+        crazing = _STULL_CRAZING_ALUMINA[-1]
+    else:
+        x0, x1 = _STULL_CRAZING_SILICA[upper - 1:upper + 1]
+        y0, y1 = _STULL_CRAZING_ALUMINA[upper - 1:upper + 1]
+        crazing = y0 + (y1 - y0) * (sio2_umf - x0) / (x1 - x0)
+    if math.isclose(al2o3_umf, crazing):
+        notes.append("on the Stull crazing boundary")
+    elif al2o3_umf < crazing:
+        notes.append("in the Stull crazing region")
+    return region, "; ".join(notes)
+
+
 def calculate_umf_metrics(db: OxideDB, materials: dict[str, float]) -> UMFMetrics:
-    """Calculate glaze metrics from canonical dry-base amounts, without flux normalization."""
+    """Calculate glaze metrics from canonical dry-base amounts."""
     return _umf_metrics(db, materials, db.oxide_moles_from_recipe(materials))
 
 
@@ -320,11 +374,19 @@ def _umf_metrics(db: OxideDB, materials: dict[str, float], moles: dict[str, floa
         10 * sum(weight * ENGLISH_TURNER_COE_FACTORS.get(oxide, math.nan) for oxide, weight in oxide_weights.items()),
         sum(oxide_weights.values()),
     )
+    flux_moles = db.flux_moles(moles, FLUXES_DEFAULT)
+    sio2_moles = moles.get("SiO2", 0.0)
+    al2o3_moles = moles.get("Al2O3", 0.0)
+    stull_region, stull_notes = "undefined", ""
+    if math.isfinite(flux_moles) and flux_moles > 0 and sio2_moles and al2o3_moles:
+        stull_region, stull_notes = classify_stull(sio2_moles / flux_moles, al2o3_moles / flux_moles)
     return UMFMetrics(
-        sio2_al2o3=safe_div(moles.get("SiO2", 0.0), moles.get("Al2O3", 0.0)),
+        sio2_al2o3=safe_div(sio2_moles, al2o3_moles),
         r2o_ro=safe_div(groups["R2O"], groups["RO"]),
         loi=loi,
         coe=coe,
+        stull_region=stull_region,
+        stull_notes=stull_notes,
     )
 
 

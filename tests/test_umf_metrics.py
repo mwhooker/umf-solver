@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
+from batch import classify_stull
 from umf import DatabaseError, Recipe, Studio, UMFMetrics, calculate_umf_metrics, main
 
 
@@ -30,6 +31,9 @@ class TestUMFMetrics(unittest.TestCase):
         self.assertAlmostEqual(metrics.coe, 51.956324022)
         self.assertEqual(metrics.coe_model, "English & Turner (supplemented)")
         self.assertEqual(metrics.coe_units, "x 10^-7/C")
+        self.assertEqual((metrics.stull_region, metrics.stull_notes), ("glossy", ""))
+        scaled = calculate_umf_metrics(self.studio.db, {mat: amount * 10 for mat, amount in self.base.items()})
+        self.assertEqual((scaled.stull_region, scaled.stull_notes), (metrics.stull_region, metrics.stull_notes))
 
     def test_loi_uses_oxide_sums_instead_of_total(self) -> None:
         db = self.studio.db
@@ -48,11 +52,14 @@ class TestUMFMetrics(unittest.TestCase):
         self.assertTrue(math.isnan(soda_ash.sio2_al2o3))
         self.assertTrue(math.isnan(soda_ash.r2o_ro))
         self.assertTrue(math.isfinite(soda_ash.coe))
+        self.assertEqual(soda_ash.stull_region, "undefined")
+        self.assertEqual(calculate_umf_metrics(db, {"Tin Oxide": 100}).stull_region, "undefined")
         for base in ({}, {"Whiting": 0}):
             with self.subTest(base=base):
                 metrics = calculate_umf_metrics(db, base)
                 for value in (metrics.sio2_al2o3, metrics.r2o_ro, metrics.loi, metrics.coe):
                     self.assertTrue(math.isnan(value))
+                self.assertEqual((metrics.stull_region, metrics.stull_notes), ("undefined", ""))
         with self.assertRaisesRegex(DatabaseError, "Canonical material not found"):
             calculate_umf_metrics(db, {"Unknown": 1})
 
@@ -98,6 +105,7 @@ class TestUMFMetrics(unittest.TestCase):
         self.assertRegex(output.getvalue(), r"R2O:RO\s+0\.355073")
         self.assertRegex(output.getvalue(), r"LOI \(%\)\s+10\.500000")
         self.assertRegex(output.getvalue(), r"COE \(English & Turner \(supplemented\), x 10\^-7/C\)\s+51\.956324")
+        self.assertRegex(output.getvalue(), r"Stull region\s+glossy")
 
         output = StringIO()
         with redirect_stdout(output):
@@ -110,3 +118,31 @@ class TestUMFMetrics(unittest.TestCase):
         self.assertRegex(comparison, r"LOI \(%\)\s+10\.500000\s+11\.256000")
         self.assertRegex(comparison, r"COE \([^\n]+\)\s+51\.956324\s+45\.200994")
         self.assertRegex(result, r"COE \([^\n]+\)\s+45\.200994")
+        self.assertRegex(comparison, r"Stull region\s+glossy\s+glossy")
+        self.assertRegex(result, r"Stull region\s+glossy")
+
+    def test_stull_surface_regions_and_crazing_overlap(self) -> None:
+        cases = (
+            ((3.0, 0.8), ("matte", "")),
+            ((3.0, 0.65), ("satin", "")),
+            ((3.0, 0.4), ("glossy", "")),
+            ((3.0, 0.24), ("glossy", "on the Stull crazing boundary")),
+            ((2.7, 0.2), ("glossy", "in the Stull crazing region")),
+            ((6.0, 0.6), ("glossy", "")),
+        )
+        for coordinates, expected in cases:
+            with self.subTest(coordinates=coordinates):
+                self.assertEqual(classify_stull(*coordinates), expected)
+        for coordinates, note in (((2.8, 1.0), "unfused"), ((4.8, 0.365), "under-fired"), ((6.0, 0.3), "under-fired")):
+            with self.subTest(coordinates=coordinates):
+                region, notes = classify_stull(*coordinates)
+                self.assertEqual(region, "unmelted")
+                self.assertIn(note, notes)
+
+    def test_stull_undefined_coordinates(self) -> None:
+        for coordinates in ((None, 0.3), (3.0, None), (math.nan, 0.3), (3.0, math.inf)):
+            with self.subTest(coordinates=coordinates):
+                self.assertEqual(classify_stull(*coordinates), ("undefined", ""))
+        for coordinates in ((0.1, 0.3), (3.0, 1.2), (8.0, 0.5)):
+            with self.subTest(coordinates=coordinates):
+                self.assertEqual(classify_stull(*coordinates), ("undefined", "outside the Stull chart"))
