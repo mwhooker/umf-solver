@@ -36,7 +36,7 @@ uv run umf inspect glaze.txt --umf --save recipes/glaze.source.json
 
 Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text (including Glazy exports), and legacy `material,parts` CSV.
 
-`umf inspect`, `umf batch`, and `Recipe.load()` accept both public Glazy recipe page URLs (`https://glazy.org/recipes/<id>`) and Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`). Imports use Glazy's API without a manual export and retain the recipe name, original URL, and base versus addition roles.
+`umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, and base versus addition roles. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page.
 
 ## Batch: make a weighable recipe
 
