@@ -43,13 +43,23 @@ Inspect reports original names, amounts, base versus additions, and how studio t
 ```bash
 uv run umf batch recipes/glaze.source.json --weight 1000g --umf
 uv run umf batch https://glazy.org/recipes/3262 --weight 1000g
+uv run umf batch glaze.txt --weight 1000g --weight-mode total --water 70%
+uv run umf batch glaze.txt --weight 1000g --sg 1.48 --powder-density 2.6
 uv run umf batch glaze.txt --strict --anchor "Soda Ash Solution 18%=100g"
 uv run umf batch glaze.txt --swap "Kona F-4 Feldspar=Minspar" --max-materials 6 --tolerance 0.25
 ```
 
 By default, batch uses stocked materials to rebalance the entire base and compares source and result UMF. It refuses results outside tolerance for any oxide or the R2O group. The default allows absolute error of 0.25 UMF units when the source value is at most 1, and 25% of the source value otherwise. `--strict` uses 1:1 material matching instead of rebalancing; `--swap` explicitly replaces a base material. Additions remain separate and are not substituted.
 
-`--weight` scales the entire weighable result, including additions and liquid in stock solutions. `--anchor` instead fixes one studio stock line by name to a given weight. Quantities accept g, kg, oz, and lb. With neither option, amounts are shown in parts. `--umf` adds detailed result chemistry and flux ratios and, in strict mode, shows the comparison when available.
+`--weight` sets a dry batch weight. With the default `--weight-mode base`, the base is scaled to that weight and additions are extra; `--weight-mode total` scales base plus additions together to it. `--anchor` instead fixes one studio stock line by name to a given weight. Quantities accept g, kg, oz, and lb. With neither option, amounts are shown in parts. `--umf` adds detailed result chemistry and flux ratios and, in strict mode, shows the comparison when available.
+
+### Water and specific gravity
+
+Every batch reports its **dry total** (base plus additions). Add `--water PERCENT` (water as a percentage of dry weight, `70` or `70%`) or `--sg SG` (target slurry specific gravity), not both, to also get the water weight and mL, wet slurry total, estimated volume, and effective water % and SG.
+
+`--sg` uses Brongniart's formula, `dry = (SG - 1) * D / (D - 1) * volume`, where `D` is the dry powder density (`--powder-density`, default 2.6 g/cm³). Solving for water gives `water / dry = (D - SG) / (D * (SG - 1))`, so SG must be greater than 1.0 and less than `D`. Volume is `dry / D + water`, with water at 1 g/mL. It is an estimate: check the real bucket with a hydrometer or by weighing a known volume, and hold some water back.
+
+Any part of a stock material not listed in its contributions is treated as water: it is left out of the dry weight and counts toward the requested water, and the output shows how much is left to add. A request for less water than the stock solutions already contain is rejected. Without `--weight` or `--anchor`, weights are in parts and mL and volume are omitted.
 
 ## Glaze chemistry metrics
 
@@ -78,7 +88,7 @@ except UmfError as exc:
     print(exc)
 ```
 
-`Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
+`Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
 
