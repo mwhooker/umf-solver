@@ -24,6 +24,7 @@ from db import OxideDB
 from errors import DatabaseError, ResolutionError, SolverError, ValidationError
 from formatting import format_umf_comparison
 from ingredient_api import IngredientResolver, ResolutionResult
+from library import RecipeLibrary
 from ontology import OntologyCatalog, StudioMaterial, StudioRecipeLine
 from recipe import Recipe, SourceRecipeLine
 from solver import solve_base_reformulation, solve_target_umf
@@ -90,6 +91,10 @@ class Studio:
     @property
     def mappings_path(self) -> Path:
         return self.state_dir / MAPPINGS_FILENAME
+
+    @property
+    def library(self) -> RecipeLibrary:
+        return RecipeLibrary(self.state_dir, studio=self)
 
     def _save_state(self, state: StudioInventory | MaterialMappings, path: Path) -> None:
         try:

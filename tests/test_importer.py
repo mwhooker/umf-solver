@@ -186,6 +186,80 @@ class ImporterTests(unittest.TestCase):
                     ("Silica", 75.0), ("Whiting", 25.0),
                 ])
                 self.assertEqual(recipe.addition_lines, [])
+                self.assertEqual(
+                    (recipe.cone, recipe.atmosphere, recipe.surface, recipe.transparency, recipe.tags, recipe.notes),
+                    (None, None, None, None, [], None),
+                )
+
+    def test_glazy_recipe_page_imports_firing_metadata(self) -> None:
+        metadata = """
+        <dl>
+          <dt>Firing Range</dt><dd>Cone 9–10</dd>
+          <dt>Atmosphere:</dt><dd><span>Reduction</span></dd>
+        </dl>
+        <table>
+          <tr><th>Surface</th><td>Glossy</td></tr>
+          <tr><th>Transparency</th><td>Transparent</td></tr>
+        </table>
+        <div><strong>Tags:</strong> <a>Celadon</a>, <a>test tile</a></div>
+        <p><strong>Description:</strong> Pale green &amp; blue on <em>porcelain</em>.</p>
+        """
+        html = GLAZY_PAGE_FIXTURE.replace("</main>", metadata + "</main>")
+        with patch("importer._download_text", return_value=html):
+            recipe = Recipe.load(GLAZY_PAGE_URL)
+        self.assertEqual((recipe.cone, recipe.atmosphere), ("Cone 9–10", "Reduction"))
+        self.assertEqual((recipe.surface, recipe.transparency), ("Glossy", "Transparent"))
+        self.assertEqual(recipe.tags, ["Celadon", "test tile"])
+        self.assertEqual(recipe.notes, "Pale green & blue on porcelain.")
+        self.assertEqual(len(recipe.base_lines), 4)
+        self.assertEqual(len(recipe.addition_lines), 1)
+
+    def test_glazy_api_imports_firing_metadata(self) -> None:
+        payload = {**GLAZY_API_FIXTURE["data"],
+                   "fromOrtonConeName": "05", "toOrtonConeName": "04",
+                   "atmospheres": [{"name": "Oxidation"}, "Reduction", None],
+                   "surfaceTypeName": "Glossy", "transparencyTypeName": "Transparent",
+                   "tags": ["test tile", {"name": "Celadon"}, {}],
+                   "description": "<p>Pale green &amp; blue.</p>"}
+        with patch("importer._download_text", return_value=json.dumps({"data": payload})):
+            recipe = Recipe.load(GLAZY_API_URL)
+        self.assertEqual((recipe.cone, recipe.atmosphere), ("05–04", "Oxidation, Reduction"))
+        self.assertEqual((recipe.surface, recipe.transparency), ("Glossy", "Transparent"))
+        self.assertEqual(recipe.tags, ["test tile", "Celadon"])
+        self.assertEqual(recipe.notes, "Pale green & blue.")
+
+    def test_glazy_recipe_page_imports_compact_header_badges_and_description(self) -> None:
+        header = (
+            "<h1>Celadon</h1>"
+            "<div><span>8-10</span><span>Reduction</span><span>Testing</span></div>"
+            "<div><span>Surface:</span><b>Glossy</b><span>Transparency:</span><b>Transparent</b></div>"
+            "<p>Pale green on <i>porcelain</i>.</p>"
+        )
+        with patch("importer._download_text", return_value=header + GLAZY_BASE_ONLY_FIXTURE):
+            recipe = Recipe.load(GLAZY_PAGE_URL)
+        self.assertEqual((recipe.cone, recipe.atmosphere), ("8-10", "Reduction"))
+        self.assertEqual((recipe.surface, recipe.transparency), ("Glossy", "Transparent"))
+        self.assertEqual(recipe.notes, "Pale green on porcelain.")
+
+    def test_glazy_api_ignores_invalid_optional_metadata(self) -> None:
+        payload = {**GLAZY_API_FIXTURE["data"], "fromOrtonConeName": {}, "toOrtonConeName": 6,
+                   "atmospheres": 2, "surfaceTypeName": False, "transparencyTypeName": [],
+                   "tags": {"id": 1}, "description": {"id": 2}}
+        with patch("importer._download_text", return_value=json.dumps(payload)):
+            recipe = Recipe.load(GLAZY_API_URL)
+        self.assertEqual(recipe.cone, "6")
+        self.assertEqual((recipe.atmosphere, recipe.surface, recipe.transparency, recipe.tags, recipe.notes),
+                         (None, None, None, [], None))
+
+    def test_glazy_recipe_page_keeps_unlabeled_description_without_finish_metadata(self) -> None:
+        html = (
+            "<h1>Test Glaze</h1><p>Apply on <em>stoneware</em>.</p><p>Test two coats.</p>"
+            + GLAZY_BASE_ONLY_FIXTURE + "<p>Unrelated text after the recipe table.</p>"
+        )
+        with patch("importer._download_text", return_value=html):
+            recipe = Recipe.load(GLAZY_PAGE_URL)
+        self.assertEqual((recipe.surface, recipe.transparency), (None, None))
+        self.assertEqual(recipe.notes, "Apply on stoneware.\n\nTest two coats.")
 
     def test_glazy_recipe_page_reports_missing_or_invalid_ingredients(self) -> None:
         for html, message in (

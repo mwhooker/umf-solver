@@ -11,6 +11,7 @@ from state import MaterialMappings
 
 if TYPE_CHECKING:
     from blends import BlendPoint
+    from recipe import Recipe
     from studio import RecipeInspection, Studio
 
 
@@ -97,6 +98,21 @@ def format_umf_comparison(comparison: UMFComparison) -> str:
     return "\n".join(output)
 
 
+def _format_umf_summary(
+    title: str, rows: list[tuple[str, float, float]] | None, flux_moles: float | None, metrics: UMFMetrics | None,
+) -> list[str]:
+    if rows is not None and flux_moles is not None:
+        return [format_umf_table(title, rows, flux_moles, metrics)]
+    if metrics is None:
+        return []
+    reason = "no flux oxides" if flux_moles == 0.0 else "no base ingredients"
+    return [
+        f"Base UMF unavailable ({reason}).",
+        "Glaze metrics:",
+        format_text_table(["metric", "value"], [list(row) for row in _metric_rows(metrics)]),
+    ]
+
+
 def format_blend(points: list[BlendPoint]) -> str:
     output = []
     for point in points:
@@ -105,15 +121,9 @@ def format_blend(points: list[BlendPoint]) -> str:
         output.append(f"{point.recipe.name} ({location}{weights}):")
         rows = [[line.role, line.original_name, f"{line.amount:.6g}"] for line in point.recipe.lines]
         output.append(format_text_table(["role", "name", "parts"], rows) if rows else "(no ingredients)")
-        if point.umf_rows is not None and point.flux_moles is not None:
-            output.append(format_umf_table("Base UMF (additions excluded):", point.umf_rows, point.flux_moles, point.metrics))
-        elif point.metrics is not None:
-            reason = "no flux oxides" if point.flux_moles == 0.0 else "no base ingredients"
-            output.extend([
-                f"Base UMF unavailable ({reason}).",
-                "Glaze metrics:",
-                format_text_table(["metric", "value"], [list(row) for row in _metric_rows(point.metrics)]),
-            ])
+        output.extend(_format_umf_summary(
+            "Base UMF (additions excluded):", point.umf_rows, point.flux_moles, point.metrics,
+        ))
         output.append("")
     return "\n".join(output).rstrip()
 
@@ -123,16 +133,38 @@ def format_inspection(inspection: RecipeInspection) -> str:
     output = [f"Imported recipe from: {recipe.source}"]
     if recipe.name:
         output.append(f"Name: {recipe.name}")
-    output.extend([f"Provider: {recipe.provider}", "\nSource recipe lines and resolution analysis:"])
+    output.append(f"Provider: {recipe.provider}")
+    for label, value in (
+        ("Cone", recipe.cone),
+        ("Atmosphere", recipe.atmosphere),
+        ("Surface", recipe.surface),
+        ("Transparency", recipe.transparency),
+        ("Tags", ", ".join(recipe.tags)),
+        ("Notes", recipe.notes),
+    ):
+        if value:
+            output.append(f"{label}: {value}")
+    output.append("\nSource recipe lines and resolution analysis:")
     for line, match in inspection.resolutions:
         output.append(f"  [{line.role}] {line.original_name}: {line.amount:.6g}")
         output.append(f"    {describe_resolution(match)}")
-    if inspection.source_umf_rows is not None and inspection.source_flux_moles is not None:
-        output.append("\n" + format_umf_table(
-            "Source UMF (additions excluded):",
-            inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics,
-        ))
+    summary = _format_umf_summary(
+        "Source UMF (additions excluded):",
+        inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics,
+    )
+    if summary:
+        output.extend(["", *summary])
     return "\n".join(output)
+
+
+def format_library(recipes: list[Recipe]) -> str:
+    if not recipes:
+        return "(no saved recipes)"
+    return format_text_table(
+        ["name", "cone", "atmosphere", "surface", "transparency", "tags"],
+        [[recipe.name or "", recipe.cone or "", recipe.atmosphere or "", recipe.surface or "",
+          recipe.transparency or "", ", ".join(recipe.tags)] for recipe in recipes],
+    )
 
 
 def _format_slurry(slurry: Slurry) -> str:
