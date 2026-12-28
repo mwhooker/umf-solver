@@ -5,10 +5,10 @@ from typing import TYPE_CHECKING
 
 from elastictabstops import Table
 
-from batch import Batch, OxideAnalysis, Slurry, UMFComparison, UMFMetrics, safe_div, seger_group_sums
+from batch import Batch, BatchCost, OxideAnalysis, Slurry, UMFComparison, UMFMetrics, safe_div, seger_group_sums
 from ingredient_api import ResolutionResult
 from ontology import StudioMaterial
-from state import MaterialMappings
+from state import MaterialMappings, StudioInventory
 from utils import norm_key
 
 if TYPE_CHECKING:
@@ -306,7 +306,26 @@ def _format_slurry(slurry: Slurry) -> str:
     return "\n".join(output)
 
 
-def format_batch(batch: Batch) -> str:
+def _format_batch_cost(cost: BatchCost) -> str:
+    output = ["\nBatch cost:"]
+    for name, amount in sorted(cost.ingredient_costs.items(), key=lambda pair: pair[0].casefold()):
+        output.append(f"  {name}: ${amount:.2f}")
+    if cost.total_cost is not None:
+        label = "Priced subtotal" if cost.unpriced_materials else "Total"
+        output.append(f"  {label}: ${cost.total_cost:.2f}")
+    elif cost.cost_per_kg_dry is not None:
+        output.append("  Use --weight or --anchor to calculate a batch total.")
+    else:
+        output.append("  No ingredient prices available.")
+    if cost.cost_per_kg_dry is not None:
+        suffix = " (priced materials only)" if cost.unpriced_materials else ""
+        output.append(f"  Cost per kg dry: ${cost.cost_per_kg_dry:.2f}{suffix}")
+    if cost.unpriced_materials:
+        output.append(f"  Warning: unpriced materials: {', '.join(cost.unpriced_materials)}")
+    return "\n".join(output)
+
+
+def format_batch(batch: Batch, *, inventory: StudioInventory | None = None, show_cost: bool = False) -> str:
     heading = "Rendered studio recipe from" if batch.mode == "strict" else "Solved studio recipe from"
     output = [f"{heading}: {batch.source}"]
     if batch.name:
@@ -329,6 +348,10 @@ def format_batch(batch: Batch) -> str:
     output.append(f"\nDry total: {batch.dry_weight():.2f} {unit}")
     if (slurry := batch.slurry()) is not None:
         output.append(_format_slurry(slurry))
+    if inventory is not None:
+        cost = batch.cost(inventory)
+        if show_cost or cost.total_cost is not None or cost.cost_per_kg_dry is not None:
+            output.append(_format_batch_cost(cost))
     return "\n".join(output)
 
 
@@ -346,6 +369,8 @@ def format_studio(studio: Studio) -> str:
     for item in sorted(studio.inventory.items, key=lambda item: item.name.lower()):
         output.append(item.name)
         output.append(f"  contributions: {describe_studio_material(item)}")
+        if item.price_per_kg is not None:
+            output.append(f"  price: ${item.price_per_kg:.2f}/kg")
         if item.notes:
             output.append(f"  notes: {item.notes}")
     if not studio.inventory.items:

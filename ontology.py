@@ -20,6 +20,7 @@ class StudioMaterial:
     # We intentionally ignore that remainder for now and only track active chemistry-bearing inputs.
     contributions: Dict[str, float]
     notes: str = ""
+    price_per_kg: float | None = None
 
     def sole_material(self) -> Optional[str]:
         if len(self.contributions) != 1:

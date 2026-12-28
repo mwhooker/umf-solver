@@ -18,6 +18,7 @@ from constants import (
 from db import OxideDB
 from errors import ValidationError
 from ontology import StudioRecipeLine
+from state import StudioInventory
 from utils import norm_key, normalize
 
 
@@ -121,6 +122,16 @@ class Slurry:
 
 
 @dataclass
+class BatchCost:
+    """Known ingredient costs and totals, with absolute costs omitted for recipe parts."""
+
+    ingredient_costs: dict[str, float]
+    total_cost: float | None
+    cost_per_kg_dry: float | None
+    unpriced_materials: list[str]
+
+
+@dataclass
 class Batch:
     name: str | None
     source: str
@@ -144,6 +155,32 @@ class Batch:
     def dry_weight(self) -> float:
         """Scaled dry weight of base and additions, excluding stock-solution liquid."""
         return sum(amount * _dry_fraction(line) for line, amount in self.scaled_lines())
+
+    def cost(self, inventory: StudioInventory) -> BatchCost:
+        """Price weighed stock, including solution liquid, against the whole dry batch."""
+        lines = self.scaled_lines()
+        dry_weight = sum(amount * _dry_fraction(line) for line, amount in lines)
+        unit = self.weight_unit or self.anchor_unit
+        kg_per_unit = GRAMS_PER_UNIT[normalize_unit(unit)] / GRAMS_PER_UNIT["kg"] if unit else None
+        ingredient_costs: dict[str, float] = {}
+        normalized_costs: list[float] = []
+        unpriced: set[str] = set()
+        for line, amount in lines:
+            item = inventory.find_by_name(line.name)
+            if item is None or item.price_per_kg is None:
+                unpriced.add(line.name if item is None else item.name)
+                continue
+            if kg_per_unit is not None:
+                cost = (amount * kg_per_unit) * item.price_per_kg
+                ingredient_costs[item.name] = ingredient_costs.get(item.name, 0.0) + cost
+            if dry_weight > 0:
+                normalized_costs.append((amount / dry_weight) * item.price_per_kg)
+        return BatchCost(
+            ingredient_costs=ingredient_costs,
+            total_cost=sum(ingredient_costs.values()) if ingredient_costs else None,
+            cost_per_kg_dry=sum(normalized_costs) if normalized_costs else None,
+            unpriced_materials=sorted(unpriced, key=str.casefold),
+        )
 
     def slurry(self) -> Slurry | None:
         if self.water_percent is not None and self.sg is not None:
@@ -197,6 +234,24 @@ def normalize_unit(unit: str) -> str:
     if key not in UNIT_ALIASES:
         raise ValidationError(f"Unsupported batch unit: {unit}")
     return UNIT_ALIASES[key]
+
+
+def parse_unit_price(raw: str) -> float:
+    """Return a price per kg from an amount per unit of weight."""
+    amount_text, sep, unit_text = raw.partition("/")
+    if not sep:
+        raise ValidationError(f"Invalid price '{raw}'. Use an amount per unit, e.g. 4.50/kg.")
+    unit = UNIT_ALIASES.get(unit_text.strip().lower())
+    if unit is None:
+        raise ValidationError(f"Unsupported price unit: {unit_text}. Use kg, g, lb, or oz.")
+    try:
+        amount = float(amount_text.strip().removeprefix("$"))
+    except ValueError as exc:
+        raise ValidationError(f"Invalid price amount: {amount_text}.") from exc
+    price_per_kg = amount * (GRAMS_PER_UNIT["kg"] / GRAMS_PER_UNIT[unit])
+    if not math.isfinite(price_per_kg) or price_per_kg < 0:
+        raise ValidationError("Price must be finite and non-negative when expressed per kg.")
+    return price_per_kg
 
 
 def parse_batch_quantity(raw: str | None) -> Tuple[float | None, str | None]:
