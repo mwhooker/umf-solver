@@ -47,6 +47,14 @@ By default, batch uses stocked materials to rebalance the entire base and compar
 
 `--weight` scales the entire weighable result, including additions and liquid in stock solutions. `--anchor` instead fixes one studio stock line by name to a given weight. Quantities accept g, kg, oz, and lb. With neither option, amounts are shown in parts. `--umf` adds detailed result chemistry and flux ratios and, in strict mode, shows the comparison when available.
 
+## Glaze chemistry metrics
+
+`inspect --umf` and `batch --umf` include the following metrics for the dry base (excluding additions and stock-solution liquid). The batch comparison shows both source and result values; these metrics do not affect the solver's tolerance check.
+
+- **SiO2:Al2O3** and **R2O:RO** are molar ratios. R2O sums Li2O, Na2O and K2O; RO sums MgO, CaO, SrO, BaO and ZnO. A zero or near-zero denominator gives `nan` (undefined).
+- **Loss on ignition (LOI, %):** `sum(dry_amount * material_LOI) / sum(dry_amount)`, where `material_LOI = max(0, 100 - sum(modeled oxide wt%))`. The bundled `umf_data/data.csv` has no explicit LOI column. Its `Total` usually matches the oxide sum, but is blank for Rutile and differs by 0.01 for two other materials, so the calculation uses the oxide columns directly (blank entries contribute zero). Totals above 100% contribute zero LOI. This is a mass-deficit estimate; any unreported oxides also look like loss.
+- **Coefficient of expansion (COE, in units of 10⁻⁷ per degree Celsius, displayed as `x 10^-7/C`):** linear fired-glaze estimate using [Ron Roy's supplemented English & Turner factors](https://www.brackers.com/wp-content/uploads/2013/04/2013-glaze-course-book-2.pdf). Normalize the fired oxide weights to 100 wt%, multiply each oxide's percentage by its factor, sum the products, then divide by 10 to convert the table's 10⁻⁸/°C to 10⁻⁷/°C. COE is undefined if there are no fired oxides or a present oxide has no factor. The source table cautions that its negative B2O3 factor is for glazes below 15 wt% B2O3. Use COE to compare glazes, not as a substitute for measuring expansion or testing glaze fit.
+
 ## Python API
 
 ```python
@@ -58,6 +66,8 @@ try:
     print(studio.resolve("Potash Feldspar", provider=recipe.provider))
     inspection = studio.inspect(recipe, include_umf=True)
     batch: Batch = studio.make_batch(recipe, weight="1000g")
+    print(inspection.source_metrics)
+    print(batch.umf_metrics(studio.db))
     for line, amount in batch.scaled_lines():
         print(line.role, line.name, amount, batch.weight_unit)
 except UmfError as exc:
@@ -65,6 +75,8 @@ except UmfError as exc:
 ```
 
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
+
+`UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
 
 ## Tests
 

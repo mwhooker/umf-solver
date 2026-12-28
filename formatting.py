@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from elastictabstops import Table
 
-from batch import Batch, UMFComparison, safe_div, seger_group_sums
+from batch import Batch, UMFComparison, UMFMetrics, safe_div, seger_group_sums
 from ingredient_api import ResolutionResult
 from ontology import StudioMaterial
 from state import MaterialMappings
@@ -36,7 +36,18 @@ def describe_resolution(match: ResolutionResult) -> str:
     return "; ".join(parts)
 
 
-def format_umf_table(heading: str, rows: list[tuple[str, float, float]], flux_moles: float) -> str:
+def _metric_rows(metrics: UMFMetrics) -> list[tuple[str, str]]:
+    return [
+        ("SiO2:Al2O3", f"{metrics.sio2_al2o3:.6f}"),
+        ("R2O:RO", f"{metrics.r2o_ro:.6f}"),
+        ("LOI (%)", f"{metrics.loi:.6f}"),
+        (f"COE ({metrics.coe_model}, {metrics.coe_units})", f"{metrics.coe:.6f}"),
+    ]
+
+
+def format_umf_table(
+    heading: str, rows: list[tuple[str, float, float]], flux_moles: float, metrics: UMFMetrics | None = None,
+) -> str:
     table = [[oxide, f"{moles:.6f}", f"{umf:.6f}"] for oxide, moles, umf in rows]
     table.append(["FluxTotal", f"{flux_moles:.6f}", ""])
     groups = seger_group_sums({oxide: value for oxide, _moles, value in rows})
@@ -48,14 +59,17 @@ def format_umf_table(heading: str, rows: list[tuple[str, float, float]], flux_mo
         "RO2/(RO+R2O)": safe_div(groups["RO2"], flux_total),
     }
     groups["Flux"] = flux_total
-    return "\n".join([
+    output = [
         heading,
         format_text_table(["oxide", "moles", "umf"], table),
         "\nSeger groups:",
         format_text_table(["group", "value"], [[name, f"{value:.6f}"] for name, value in groups.items()]),
         "\nFlux ratios:",
         format_text_table(["ratio", "value"], [[name, f"{value:.6f}"] for name, value in ratios.items()]),
-    ])
+    ]
+    if metrics is not None:
+        output.extend(["\nGlaze metrics:", format_text_table(["metric", "value"], [list(row) for row in _metric_rows(metrics)])])
+    return "\n".join(output)
 
 
 def format_umf_comparison(comparison: UMFComparison) -> str:
@@ -66,7 +80,13 @@ def format_umf_comparison(comparison: UMFComparison) -> str:
         [row.oxide, f"{row.source_umf:.6f}", f"{row.result_umf:.6f}", f"{row.error:.6f}", f"{row.limit:.6f}"]
         for row in comparison.rows
     ]
-    return heading + "\n" + format_text_table(["oxide", "source UMF", "result UMF", "abs. error", "limit"], rows)
+    output = [heading, format_text_table(["oxide", "source UMF", "result UMF", "abs. error", "limit"], rows)]
+    if comparison.source_metrics is not None and comparison.result_metrics is not None:
+        source_rows = _metric_rows(comparison.source_metrics)
+        result_rows = _metric_rows(comparison.result_metrics)
+        metric_rows = [[name, source, result] for (name, source), (_, result) in zip(source_rows, result_rows)]
+        output.extend(["\nGlaze metrics:", format_text_table(["metric", "source", "result"], metric_rows)])
+    return "\n".join(output)
 
 
 def format_inspection(inspection: RecipeInspection) -> str:
@@ -80,7 +100,8 @@ def format_inspection(inspection: RecipeInspection) -> str:
         output.append(f"    {describe_resolution(match)}")
     if inspection.source_umf_rows is not None and inspection.source_flux_moles is not None:
         output.append("\n" + format_umf_table(
-            "Source UMF (additions excluded):", inspection.source_umf_rows, inspection.source_flux_moles
+            "Source UMF (additions excluded):",
+            inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics,
         ))
     return "\n".join(output)
 

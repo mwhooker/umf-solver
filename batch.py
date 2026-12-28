@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-from constants import FLUXES_DEFAULT, R2O_OXIDES
+from constants import COE_MODEL, COE_UNITS, ENGLISH_TURNER_COE_FACTORS, FLUXES_DEFAULT, R2O_OXIDES
 from db import OxideDB
 from errors import ValidationError
 from ontology import StudioRecipeLine
@@ -32,6 +32,18 @@ UNIT_ALIASES = {
 }
 
 
+@dataclass(frozen=True)
+class UMFMetrics:
+    """Molar glaze ratios, estimated dry-base LOI (%), and estimated fired COE."""
+
+    sio2_al2o3: float
+    r2o_ro: float
+    loi: float
+    coe: float
+    coe_model: str = COE_MODEL
+    coe_units: str = COE_UNITS
+
+
 @dataclass
 class UMFComparisonRow:
     oxide: str
@@ -44,6 +56,8 @@ class UMFComparisonRow:
 @dataclass
 class UMFComparison:
     rows: list[UMFComparisonRow]
+    source_metrics: UMFMetrics | None = None
+    result_metrics: UMFMetrics | None = None
 
     @property
     def outside_tolerance(self) -> list[str]:
@@ -75,6 +89,9 @@ class Batch:
             for material, fraction in line.contributions.items():
                 materials[material] = materials.get(material, 0.0) + line.amount * fraction
         return materials
+
+    def umf_metrics(self, db: OxideDB) -> UMFMetrics:
+        return calculate_umf_metrics(db, self.materials())
 
 
 def normalize_unit(unit: str) -> str:
@@ -173,14 +190,42 @@ def safe_div(numerator: float, denominator: float) -> float:
     return numerator / denominator
 
 
+def calculate_umf_metrics(db: OxideDB, materials: dict[str, float]) -> UMFMetrics:
+    """Calculate glaze metrics from canonical dry-base amounts, without flux normalization."""
+    return _umf_metrics(db, materials, db.oxide_moles_from_recipe(materials))
+
+
+def _umf_metrics(db: OxideDB, materials: dict[str, float], moles: dict[str, float]) -> UMFMetrics:
+    groups = seger_group_sums(moles)
+    # Weight each material's estimated LOI by its share of the dry base.
+    loi = safe_div(
+        sum(amount * db.material_loi(mat) for mat, amount in materials.items() if amount),
+        sum(materials.values()),
+    )
+    oxide_weights = {oxide: amount * db.mw[oxide] for oxide, amount in moles.items()}
+    # Normalize fired oxides to 100 wt%, then convert 10⁻⁸ to 10⁻⁷/°C.
+    coe = safe_div(
+        10 * sum(weight * ENGLISH_TURNER_COE_FACTORS.get(oxide, math.nan) for oxide, weight in oxide_weights.items()),
+        sum(oxide_weights.values()),
+    )
+    return UMFMetrics(
+        sio2_al2o3=safe_div(moles.get("SiO2", 0.0), moles.get("Al2O3", 0.0)),
+        r2o_ro=safe_div(groups["R2O"], groups["RO"]),
+        loi=loi,
+        coe=coe,
+    )
+
+
 def compare_base_umf(
     db: OxideDB, source: dict[str, float], result: dict[str, float], tolerance: float
 ) -> UMFComparison:
     if not source:
-        return UMFComparison([])
+        return UMFComparison([], calculate_umf_metrics(db, source), calculate_umf_metrics(db, result))
 
-    source_umf, _ = db.umf_from_moles(db.oxide_moles_from_recipe(source), FLUXES_DEFAULT)
-    result_umf, _ = db.umf_from_moles(db.oxide_moles_from_recipe(result), FLUXES_DEFAULT)
+    source_moles = db.oxide_moles_from_recipe(source)
+    result_moles = db.oxide_moles_from_recipe(result)
+    source_umf, _ = db.umf_from_moles(source_moles, FLUXES_DEFAULT)
+    result_umf, _ = db.umf_from_moles(result_moles, FLUXES_DEFAULT)
     source_umf["R2O"] = sum(source_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
     result_umf["R2O"] = sum(result_umf.get(oxide, 0.0) for oxide in R2O_OXIDES)
 
@@ -191,4 +236,4 @@ def compare_base_umf(
         error = abs(source_value - result_value)
         limit = tolerance * max(1.0, abs(source_value))
         rows.append(UMFComparisonRow(oxide, source_value, result_value, error, limit))
-    return UMFComparison(rows)
+    return UMFComparison(rows, _umf_metrics(db, source, source_moles), _umf_metrics(db, result, result_moles))
