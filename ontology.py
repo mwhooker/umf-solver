@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -34,42 +34,6 @@ class StudioMaterial:
 
 
 @dataclass
-class SourceRecipeLine:
-    original_name: str
-    amount: float
-    role: str
-    provider: str
-    order: int
-
-
-@dataclass
-class SourceRecipe:
-    name: Optional[str]
-    provider: str
-    source: str
-    lines: List[SourceRecipeLine]
-
-    def save(self, path: Path) -> None:
-        data = {
-            "name": self.name,
-            "provider": self.provider,
-            "source": self.source,
-            "lines": [asdict(line) for line in self.lines],
-        }
-        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-    @staticmethod
-    def load(path: Path) -> "SourceRecipe":
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return SourceRecipe(
-            name=data.get("name"),
-            provider=data["provider"],
-            source=data["source"],
-            lines=[SourceRecipeLine(**line) for line in data.get("lines", [])],
-        )
-
-
-@dataclass
 class StudioRecipeLine:
     name: str
     contributions: Dict[str, float]
@@ -80,14 +44,6 @@ class StudioRecipeLine:
     @property
     def material(self) -> str:
         return next(iter(self.contributions)) if len(self.contributions) == 1 else ""
-
-
-@dataclass
-class StudioRecipe:
-    name: Optional[str]
-    source: str
-    provider: str
-    lines: List[StudioRecipeLine]
 
 
 @dataclass

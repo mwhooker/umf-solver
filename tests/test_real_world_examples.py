@@ -1,25 +1,16 @@
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
 from pathlib import Path
 
 from constants import DEFAULT_TARGETS, FLUXES_DEFAULT
 from db import OxideDB
-from ontology import OntologyCatalog, SourceRecipe, SourceRecipeLine, StudioRecipe, StudioRecipeLine
+from ontology import OntologyCatalog, StudioRecipeLine
+from recipe import SourceRecipeLine
 from solver import solve_base_reformulation
 from state import MaterialMappings, StudioInventory
-from umf import (
-    parse_batch_quantity,
-    parse_scale_target,
-    print_source_umf_table,
-    print_studio_recipe,
-    print_text_table,
-    recipe_materials,
-    render_source_recipe_to_studio,
-    scale_recipe_lines,
-    solve_source_recipe_to_studio,
-    source_recipe_materials,
-)
+from batch import parse_batch_quantity, parse_scale_target
+from formatting import format_batch, format_text_table, format_umf_table
+from studio import _source_recipe_materials
+from umf import Batch, Recipe, ResolutionError, Studio
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +21,9 @@ class RealWorldExampleTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.db = OxideDB.load(ROOT / "umf_data" / "data.csv")
         cls.catalog = OntologyCatalog.load(ROOT / "umf_data" / "ontology_catalog.json")
+
+    def studio(self, inventory=None):
+        return Studio(ROOT, self.db, self.catalog, inventory or StudioInventory(), MaterialMappings())
 
     def test_hamada_rust_umf_reference_still_matches_db(self) -> None:
         recipe = {
@@ -54,7 +48,7 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertAlmostEqual(moles["BaO"], 77.89 / 153.326)
 
     def test_solver_first_resolution_rebalances_when_only_substitute_is_stocked(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Custer Swap",
             provider="generic",
             source="test",
@@ -67,12 +61,8 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("Mahavir Feldspar", "Mahavir")
         inventory.add("RIO", "Iron Oxide, Red")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
         )
 
@@ -91,7 +81,7 @@ class RealWorldExampleTests(unittest.TestCase):
             ("Custer", "Mahavir", "Mahavir Feldspar"),
         ):
             with self.subTest(source=source):
-                source_recipe = SourceRecipe(
+                source_recipe = Recipe(
                     name=f"{source} Swap",
                     provider="generic",
                     source="test",
@@ -100,20 +90,18 @@ class RealWorldExampleTests(unittest.TestCase):
                 inventory = StudioInventory()
                 inventory.add(stock, substitute)
 
-                stderr = StringIO()
-                with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
-                    render_source_recipe_to_studio(
-                        self.db, self.catalog, inventory, MaterialMappings(), source_recipe,
+                with self.assertRaises(ResolutionError) as error:
+                    self.studio(inventory).make_batch(
+                        source_recipe, strict=True,
                     )
 
-                self.assertEqual(error.exception.code, 2)
-                self.assertIn(source, stderr.getvalue())
-                self.assertIn("--substitute", stderr.getvalue())
-                self.assertIn("recipe solve", stderr.getvalue())
+                self.assertIn(source, str(error.exception))
+                self.assertIn("--swap", str(error.exception))
+                self.assertIn("batch without --strict", str(error.exception))
 
-                studio_recipe = render_source_recipe_to_studio(
-                    self.db, self.catalog, inventory, MaterialMappings(), source_recipe,
-                    substitutions={source: substitute},
+                studio_recipe = self.studio(inventory).make_batch(
+                    source_recipe, strict=True,
+                    swaps={source: substitute},
                 )
 
                 self.assertEqual(len(studio_recipe.lines), 1)
@@ -122,7 +110,7 @@ class RealWorldExampleTests(unittest.TestCase):
                 self.assertAlmostEqual(studio_recipe.lines[0].amount, 100.0, places=6)
 
     def test_kona_f4_solve_rebalances_to_minspar_when_only_substitute_is_stocked(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Kona F4 Swap",
             provider="generic",
             source="test",
@@ -131,12 +119,8 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Minspar Soda Spar", "Minspar")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
         )
 
@@ -146,7 +130,7 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertAlmostEqual(studio_recipe.lines[0].amount, 100.0, places=6)
 
     def test_same_concept_materials_do_not_auto_substitute_without_rule(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Mahavir Source",
             provider="generic",
             source="test",
@@ -155,12 +139,8 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Custer Bag", "Custer")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
         )
 
@@ -168,7 +148,7 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertEqual(studio_recipe.lines[0].derivation_reason, "umf_reformulation")
 
     def test_recipe_resolve_requires_confirmation_for_generic_concept(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Generic Feldspar",
             provider="glazy",
             source="test",
@@ -177,18 +157,14 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Mahavir Feldspar", "Mahavir")
 
-        with self.assertRaises(SystemExit):
-            solve_source_recipe_to_studio(
-                db=self.db,
-                catalog=self.catalog,
-                inventory=inventory,
-                mappings=MaterialMappings(),
-                recipe=source_recipe,
+        with self.assertRaises(ResolutionError):
+            self.studio(inventory).make_batch(
+                source_recipe,
                 max_materials=6,
             )
 
     def test_recipe_resolve_base_reformulation_preserves_additions(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Neph Reformulation",
             provider="generic",
             source="test",
@@ -208,12 +184,8 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("Whiting 325M", "Whiting")
         inventory.add("RIO", "Iron Oxide, Red")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
         )
 
@@ -226,7 +198,7 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertTrue(any(line.derivation_reason == "umf_reformulation" for line in base_lines))
 
     def test_solve_rebalances_full_base_not_just_substituted_line(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="MD Shino style",
             provider="generic",
             source="test",
@@ -247,12 +219,8 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("OM4", "OM4")
         inventory.add("Red Art", "Red Art")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
         )
 
@@ -263,7 +231,7 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertAlmostEqual(sum(base_amounts.values()), 100.0, places=6)
 
     def test_render_can_force_material_substitution(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Forced kaolin",
             provider="generic",
             source="test",
@@ -273,13 +241,10 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("EPK", "EPK")
         inventory.add("Ione", "Ione Kaolin")
 
-        studio_recipe = render_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
-            substitutions={"EPK": "Ione Kaolin"},
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
+            strict=True,
+            swaps={"EPK": "Ione Kaolin"},
         )
 
         self.assertEqual(len(studio_recipe.lines), 1)
@@ -290,12 +255,8 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Soda Ash", "Soda Ash")
         inventory.add("Red Art", "Red Art")
-        studio_recipe = render_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=SourceRecipe(
+        studio_recipe = self.studio(inventory).make_batch(
+            Recipe(
                 name="Scale test",
                 provider="generic",
                 source="test",
@@ -304,9 +265,11 @@ class RealWorldExampleTests(unittest.TestCase):
                     SourceRecipeLine("Red Art", 6.0, "addition", "generic", 1),
                 ],
             ),
+            strict=True,
+            weight="1060g",
         )
 
-        scaled = scale_recipe_lines(studio_recipe, 1060.0)
+        scaled = studio_recipe.scaled_lines()
         amounts = {line.material: amount for line, amount in scaled}
         self.assertAlmostEqual(amounts["Soda Ash"], 1000.0, places=6)
         self.assertAlmostEqual(amounts["Red Art"], 60.0, places=6)
@@ -320,7 +283,8 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertEqual(parse_scale_target("Soda Ash Solution 15%=100g"), ("Soda Ash Solution 15%", 100.0, "g"))
 
     def test_print_studio_recipe_rounds_line_amounts_to_two_decimals(self) -> None:
-        studio_recipe = StudioRecipe(
+        studio_recipe = Batch(
+            mode="strict",
             name="Round test",
             provider="generic",
             source="test",
@@ -330,11 +294,9 @@ class RealWorldExampleTests(unittest.TestCase):
             ],
         )
 
-        out = StringIO()
-        with redirect_stdout(out):
-            print_studio_recipe(studio_recipe, "Rendered studio recipe from", batch_amount=None, batch_unit=None)
+        output = format_batch(studio_recipe)
 
-        lines = out.getvalue().splitlines()
+        lines = output.splitlines()
         self.assertTrue(lines[4].startswith("role"))
         self.assertIn("name", lines[4])
         self.assertIn("amount", lines[4])
@@ -350,7 +312,8 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertIn("material_synonym", lines[6])
 
     def test_print_studio_recipe_sorts_lines_by_name(self) -> None:
-        studio_recipe = StudioRecipe(
+        studio_recipe = Batch(
+            mode="strict",
             name="Sort test",
             provider="generic",
             source="test",
@@ -361,12 +324,10 @@ class RealWorldExampleTests(unittest.TestCase):
             ],
         )
 
-        out = StringIO()
-        with redirect_stdout(out):
-            print_studio_recipe(studio_recipe, "Rendered studio recipe from")
+        output = format_batch(studio_recipe)
 
         lines = [
-            line for line in out.getvalue().splitlines()
+            line for line in output.splitlines()
             if line.startswith("addition") or line.startswith("base")
         ]
         self.assertIn("Alpha", lines[0])
@@ -374,23 +335,21 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertIn("Beta", lines[2])
 
     def test_print_text_table_uses_fixed_width_columns(self) -> None:
-        out = StringIO()
-        with redirect_stdout(out):
-            print_text_table(
-                ["oxide", "moles", "umf"],
-                [
-                    ["Na2O", "0.240085", "0.868170"],
-                    ["K2O", "0.028259", "0.102186"],
-                ],
-            )
+        output = format_text_table(
+            ["oxide", "moles", "umf"],
+            [
+                ["Na2O", "0.240085", "0.868170"],
+                ["K2O", "0.028259", "0.102186"],
+            ],
+        )
 
-        lines = out.getvalue().splitlines()
+        lines = output.splitlines()
         self.assertEqual(lines[0], "oxide   moles     umf")
         self.assertEqual(lines[1], "Na2O    0.240085  0.868170")
         self.assertEqual(lines[2], "K2O     0.028259  0.102186")
 
     def test_render_converts_dry_requirement_to_solution_stock_amount(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Soda ash solution",
             provider="generic",
             source="test",
@@ -399,21 +358,18 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Soda Ash Solution 18%", contributions={"Soda Ash": 0.18})
 
-        studio_recipe = render_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
+            strict=True,
         )
 
         self.assertEqual(len(studio_recipe.lines), 1)
         self.assertEqual(studio_recipe.lines[0].name, "Soda Ash Solution 18%")
         self.assertAlmostEqual(studio_recipe.lines[0].amount, 100.0, places=6)
-        self.assertAlmostEqual(recipe_materials(studio_recipe)["Soda Ash"], 18.0, places=6)
+        self.assertAlmostEqual(studio_recipe.materials()["Soda Ash"], 18.0, places=6)
 
     def test_solve_can_batch_with_single_material_solution_stock(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Soda ash solution solve",
             provider="generic",
             source="test",
@@ -422,22 +378,18 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Soda Ash Solution 18%", contributions={"Soda Ash": 0.18})
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=2,
         )
 
         self.assertEqual(len(studio_recipe.lines), 1)
         self.assertEqual(studio_recipe.lines[0].name, "Soda Ash Solution 18%")
         self.assertAlmostEqual(studio_recipe.lines[0].amount, 100.0, places=6)
-        self.assertAlmostEqual(recipe_materials(studio_recipe)["Soda Ash"], 18.0, places=6)
+        self.assertAlmostEqual(studio_recipe.materials()["Soda Ash"], 18.0, places=6)
 
     def test_canonical_soda_ash_amount_is_dry_even_with_same_named_solution(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Soda Ash",
             provider="generic",
             source="test",
@@ -447,19 +399,16 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("Soda Ash", contributions={"Soda Ash": 0.18})
         inventory.add("Soda Ash Bag", "Soda Ash")
 
-        for derive, kwargs in (
-            (render_source_recipe_to_studio, {}),
-            (solve_source_recipe_to_studio, {"max_materials": 2}),
-        ):
-            with self.subTest(derive=derive.__name__):
-                studio_recipe = derive(self.db, self.catalog, inventory, MaterialMappings(), source_recipe, **kwargs)
+        for strict in (True, False):
+            with self.subTest(strict=strict):
+                studio_recipe = self.studio(inventory).make_batch(source_recipe, strict=strict, max_materials=2)
                 self.assertEqual(len(studio_recipe.lines), 1)
                 self.assertEqual(studio_recipe.lines[0].name, "Soda Ash")
                 self.assertAlmostEqual(studio_recipe.lines[0].amount, 100.0)
-                self.assertAlmostEqual(recipe_materials(studio_recipe)["Soda Ash"], 18.0)
+                self.assertAlmostEqual(studio_recipe.materials()["Soda Ash"], 18.0)
 
     def test_solve_prefers_same_named_solution_stock_for_addition(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Soda Ash Addition",
             provider="generic",
             source="test",
@@ -473,18 +422,16 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("Soda Ash", contributions={"Soda Ash": 0.18})
         inventory.add("Soda Ash Bag", "Soda Ash")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            self.db, self.catalog, inventory, MaterialMappings(), source_recipe, max_materials=2,
-        )
+        studio_recipe = self.studio(inventory).make_batch(source_recipe, max_materials=2)
 
         additions = [line for line in studio_recipe.lines if line.role == "addition"]
         self.assertEqual(len(additions), 1)
         self.assertEqual(additions[0].name, "Soda Ash")
         self.assertAlmostEqual(additions[0].amount, 100.0)
-        self.assertAlmostEqual(recipe_materials(studio_recipe, role="addition")["Soda Ash"], 18.0)
+        self.assertAlmostEqual(studio_recipe.materials(role="addition")["Soda Ash"], 18.0)
 
     def test_scale_recipe_lines_can_anchor_on_solution_stock_amount(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Soda ash solution solve",
             provider="generic",
             source="test",
@@ -493,27 +440,15 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory = StudioInventory()
         inventory.add("Soda Ash Solution 15%", contributions={"Soda Ash": 0.15})
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
-            max_materials=2,
-        )
-
         for anchor in ("Soda Ash Solution 15%", "sOdA aSH sOLUTION 15%"):
             with self.subTest(anchor=anchor):
-                scaled = scale_recipe_lines(
-                    studio_recipe,
-                    batch_amount=None,
-                    scale_target_name=anchor,
-                    scale_target_amount=100.0,
-                )
+                studio_recipe = self.studio(inventory).make_batch(source_recipe, max_materials=2, anchor=f"{anchor}=100g")
+                scaled = studio_recipe.scaled_lines()
                 self.assertEqual(len(scaled), 1)
                 self.assertAlmostEqual(scaled[0][1], 100.0, places=6)
 
-        scaled_recipe = StudioRecipe(
+        scaled_recipe = Batch(
+            mode="strict",
             name=studio_recipe.name,
             provider=studio_recipe.provider,
             source=studio_recipe.source,
@@ -527,10 +462,10 @@ class RealWorldExampleTests(unittest.TestCase):
                 )
             ],
         )
-        self.assertAlmostEqual(recipe_materials(scaled_recipe)["Soda Ash"], 15.0, places=6)
+        self.assertAlmostEqual(scaled_recipe.materials()["Soda Ash"], 15.0, places=6)
 
     def test_solve_can_force_material_substitution(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Forced kaolin",
             provider="generic",
             source="test",
@@ -550,14 +485,10 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("Ione", "Ione Kaolin")
         inventory.add("OM4", "OM4")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
-            substitutions={"EPK": "Ione Kaolin"},
+            swaps={"EPK": "Ione Kaolin"},
         )
 
         base_amounts = {line.material: line.amount for line in studio_recipe.lines if line.role == "base"}
@@ -565,7 +496,7 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertNotIn("EPK", base_amounts)
 
     def test_solve_forced_substitution_appears_even_when_other_materials_are_stocked(self) -> None:
-        source_recipe = SourceRecipe(
+        source_recipe = Recipe(
             name="Forced kona replacement",
             provider="generic",
             source="test",
@@ -585,27 +516,19 @@ class RealWorldExampleTests(unittest.TestCase):
         inventory.add("Ione", "Ione Kaolin")
         inventory.add("OM4", "OM4")
 
-        studio_recipe = solve_source_recipe_to_studio(
-            db=self.db,
-            catalog=self.catalog,
-            inventory=inventory,
-            mappings=MaterialMappings(),
-            recipe=source_recipe,
+        studio_recipe = self.studio(inventory).make_batch(
+            source_recipe,
             max_materials=6,
-            substitutions={"Kona F-4 Feldspar": "Ione Kaolin"},
+            swaps={"Kona F-4 Feldspar": "Ione Kaolin"},
         )
 
         base_amounts = {line.material: line.amount for line in studio_recipe.lines if line.role == "base"}
         self.assertIn("Ione Kaolin", base_amounts)
 
     def test_source_recipe_materials_can_compute_imported_recipe_umf_inputs(self) -> None:
-        recipe = SourceRecipe.load(ROOT / "recipes" / "redart_test.source.json")
-        materials, unresolved = source_recipe_materials(
-            db=self.db,
-            catalog=self.catalog,
-            mappings=MaterialMappings(),
-            recipe=recipe,
-        )
+        recipe = Recipe.load(ROOT / "recipes" / "redart_test.source.json")
+        studio = self.studio()
+        materials, unresolved = _source_recipe_materials(studio.resolver, recipe)
 
         self.assertEqual(unresolved, [])
         self.assertAlmostEqual(materials["Soda Ash"], 17.27, places=6)
@@ -623,11 +546,11 @@ class RealWorldExampleTests(unittest.TestCase):
         ]
         outputs = []
         for lines in ([base], [base, *additions], additions):
-            recipe = SourceRecipe(name="Source UMF", provider="generic", source="test", lines=lines)
-            out = StringIO()
-            with redirect_stdout(out):
-                print_source_umf_table(self.db, self.catalog, MaterialMappings(), recipe)
-            outputs.append(out.getvalue())
+            recipe = Recipe(name="Source UMF", provider="generic", source="test", lines=lines)
+            inspection = self.studio().inspect(recipe, include_umf=True)
+            outputs.append(format_umf_table(
+                "Source UMF (additions excluded):", inspection.source_umf_rows, inspection.source_flux_moles
+            ) if inspection.source_umf_rows is not None else "")
 
         self.assertIn("Source UMF (additions excluded):", outputs[0])
         self.assertEqual(outputs[0], outputs[1])
@@ -647,36 +570,29 @@ class RealWorldExampleTests(unittest.TestCase):
         self.assertNotIn("Neph Sy", solved)
 
     def test_redart_fixture_cannot_resolve_until_missing_canonical_materials_exist(self) -> None:
-        recipe = SourceRecipe.load(ROOT / "recipes" / "redart_test.source.json")
+        recipe = Recipe.load(ROOT / "recipes" / "redart_test.source.json")
         inventory = StudioInventory()
         inventory.add("Soda Ash", "Soda Ash")
         inventory.add("Kona F-4 Bag", "Kona F-4 Feldspar")
         inventory.add("Neph Sy", "Neph Sy")
         inventory.add("EPK", "EPK")
 
-        with self.assertRaises(SystemExit):
-            render_source_recipe_to_studio(
-                db=self.db,
-                catalog=self.catalog,
-                inventory=inventory,
-                mappings=MaterialMappings(),
-                recipe=recipe,
+        with self.assertRaises(ResolutionError):
+            self.studio(inventory).make_batch(
+                recipe,
+                strict=True,
             )
 
     def test_redart_fixture_solve_cannot_resolve_until_missing_canonical_materials_exist(self) -> None:
-        recipe = SourceRecipe.load(ROOT / "recipes" / "redart_test.source.json")
+        recipe = Recipe.load(ROOT / "recipes" / "redart_test.source.json")
         inventory = StudioInventory()
         inventory.add("Soda Ash", "Soda Ash")
         inventory.add("Kona F-4 Bag", "Kona F-4 Feldspar")
         inventory.add("Neph Sy", "Neph Sy")
         inventory.add("EPK", "EPK")
 
-        with self.assertRaises(SystemExit):
-            solve_source_recipe_to_studio(
-                db=self.db,
-                catalog=self.catalog,
-                inventory=inventory,
-                mappings=MaterialMappings(),
-                recipe=recipe,
+        with self.assertRaises(ResolutionError):
+            self.studio(inventory).make_batch(
+                recipe,
                 max_materials=6,
             )

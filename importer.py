@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import csv
+import math
 import re
-import urllib.error
 import urllib.parse
 import urllib.request
-import csv
 from html import unescape
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from ontology import SourceRecipe, SourceRecipeLine
-from utils import die, normalize
+from errors import RecipeImportError
+from recipe import Recipe, SourceRecipeLine
+from utils import normalize
 
 
 USER_AGENT = "umf-solver/0.1 (+https://github.com/mwhooker/umf-solver)"
@@ -24,18 +25,21 @@ _CONE_TITLE = re.compile(r"(?:^|\s)cone\s+\d+(?:\s*[/–-]\s*\d+)?$", re.IGNOREC
 
 
 def _looks_like_url(source: str) -> bool:
-    parsed = urllib.parse.urlparse(source)
+    try:
+        parsed = urllib.parse.urlparse(source)
+    except ValueError as exc:
+        raise RecipeImportError(f"Invalid import source: {source}") from exc
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 def _download_text(url: str) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=30) as resp:
             charset = resp.headers.get_content_charset() or "utf-8"
             return resp.read().decode(charset, errors="replace")
-    except urllib.error.URLError as exc:
-        die(f"Failed to fetch {url}: {exc}")
+    except (OSError, LookupError, ValueError) as exc:
+        raise RecipeImportError(f"Failed to fetch {url}: {exc}") from exc
 
 
 def _read_source_text(source: str) -> Tuple[str, str]:
@@ -43,9 +47,10 @@ def _read_source_text(source: str) -> Tuple[str, str]:
         return _download_text(source), source
 
     path = Path(source)
-    if not path.exists():
-        die(f"Import source not found: {source}")
-    return path.read_text(encoding="utf-8"), str(path)
+    try:
+        return path.read_text(encoding="utf-8"), str(path)
+    except (OSError, ValueError) as exc:
+        raise RecipeImportError(f"Failed to read {path}: {exc}") from exc
 
 
 def _provider_for_source(label: str) -> str:
@@ -57,7 +62,17 @@ def _provider_for_source(label: str) -> str:
     return "generic"
 
 
-def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[SourceRecipe]:
+def _ingredient_amount(text: str, material: str) -> float:
+    try:
+        amount = float(text)
+    except ValueError as exc:
+        raise RecipeImportError(f"Invalid ingredient amount or unit for {material}: {text}") from exc
+    if not math.isfinite(amount):
+        raise RecipeImportError(f"Invalid ingredient amount for {material}: {text}")
+    return amount
+
+
+def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[Recipe]:
     lines = text.splitlines()
     if not lines:
         return None
@@ -94,7 +109,7 @@ def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[SourceRecipe]:
             source_lines.append(
                 SourceRecipeLine(
                     original_name=material,
-                    amount=float(parts),
+                    amount=_ingredient_amount(parts, material),
                     role=role,
                     provider="generic",
                     order=len(source_lines),
@@ -104,7 +119,7 @@ def _parse_legacy_recipe_csv(text: str, source: str) -> Optional[SourceRecipe]:
     if not source_lines:
         return None
 
-    return SourceRecipe(
+    return Recipe(
         name=Path(source).stem,
         provider="generic",
         source=source,
@@ -144,7 +159,7 @@ def _strip_tags(text: str) -> str:
     return unescape(text)
 
 
-def _parse_digitalfire_xml(text: str, source: str) -> Optional[SourceRecipe]:
+def _parse_digitalfire_xml(text: str, source: str) -> Optional[Recipe]:
     if "<recipeline " not in text:
         return None
 
@@ -156,14 +171,14 @@ def _parse_digitalfire_xml(text: str, source: str) -> Optional[SourceRecipe]:
     source_lines = [
         SourceRecipeLine(
             original_name=normalize(unescape(material)),
-            amount=float(amount),
+            amount=_ingredient_amount(amount, material),
             role="base",
             provider="digitalfire",
             order=index,
         )
         for index, (material, amount) in enumerate(lines)
     ]
-    return SourceRecipe(
+    return Recipe(
         name=unescape(recipe_match.group(1)) if recipe_match else None,
         provider="digitalfire",
         source=source,
@@ -190,7 +205,7 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
 
         ingredient = _without_addition_marker(line)
         if re.match(rf"^{_AMOUNT}\s*{_UNSUPPORTED_UNIT}\s+", ingredient, flags=re.IGNORECASE):
-            die(f"Unsupported ingredient unit on line {line_number}: {line}")
+            raise RecipeImportError(f"Unsupported ingredient unit on line {line_number}: {line}")
         if _is_cone_title(line):
             continue
         amount_match = _AMOUNT_FIRST.fullmatch(ingredient) or _AMOUNT_LAST.fullmatch(ingredient)
@@ -204,10 +219,12 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
                     flags=re.IGNORECASE,
                 )
             ):
-                die(f"Invalid ingredient amount or unit on line {line_number}: {line}")
+                raise RecipeImportError(f"Invalid ingredient amount or unit on line {line_number}: {line}")
             continue
 
         amount = float(amount_match.group("amount"))
+        if not math.isfinite(amount):
+            raise RecipeImportError(f"Invalid ingredient amount on line {line_number}: {line}")
         material = normalize(amount_match.group("material"))
 
         if material.lower() in {"amount", "percent"} or amount <= 0:
@@ -226,9 +243,12 @@ def _parse_plain_text_lines(text: str, provider: str) -> List[SourceRecipeLine]:
     return lines
 
 
-def import_recipe(source: str) -> SourceRecipe:
+def import_recipe(source: str) -> Recipe:
     text, label = _read_source_text(source)
+    return _parse_recipe_text(text, label)
 
+
+def _parse_recipe_text(text: str, label: str) -> Recipe:
     digitalfire = _parse_digitalfire_xml(text, label)
     if digitalfire is not None:
         return digitalfire
@@ -238,7 +258,7 @@ def import_recipe(source: str) -> SourceRecipe:
         return legacy_csv
 
     if "doesn't work properly without JavaScript enabled" in text and "glazy" in label.lower():
-        die(
+        raise RecipeImportError(
             "Direct Glazy recipe URLs are JavaScript-driven. Export the recipe from Glazy "
             "or save/copy the ingredient text to a local file and import that file instead."
         )
@@ -247,9 +267,9 @@ def import_recipe(source: str) -> SourceRecipe:
     plain_text = _strip_tags(text) if "<" in text and ">" in text else text
     lines = _parse_plain_text_lines(plain_text, provider)
     if not lines:
-        die(f"Could not find recipe ingredients in {source}")
+        raise RecipeImportError(f"Could not find recipe ingredients in {label}")
 
-    return SourceRecipe(
+    return Recipe(
         name=_parse_name(plain_text) or Path(label).stem,
         provider=provider,
         source=label,

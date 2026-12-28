@@ -9,7 +9,7 @@ except Exception:
 
 from constants import INTERNAL_SLACK_WEIGHTS, R2O_OXIDES
 from db import OxideDB
-from utils import die
+from errors import SolverError
 
 
 def solve_base_reformulation(
@@ -24,7 +24,7 @@ def solve_base_reformulation(
     required_materials: Sequence[str] | None = None,
 ) -> Dict[str, float]:
     if pywraplp is None:
-        die("ortools is required. Install with: python3 -m pip install ortools")
+        raise SolverError("ortools is required. Install with: python3 -m pip install ortools")
 
     if not target_base_materials:
         return dict(fixed_base_materials)
@@ -36,14 +36,14 @@ def solve_base_reformulation(
     fixed_moles = db.oxide_moles_from_recipe(fixed_base_materials)
     variable_mass_target = sum(target_base_materials.values()) - sum(fixed_base_materials.values())
     if variable_mass_target < -1e-9:
-        die("Fixed base materials exceed target base recipe mass.")
+        raise SolverError("Fixed base materials exceed target base recipe mass.")
     if variable_mass_target <= 1e-9:
         return dict(fixed_base_materials)
 
     allowed_db: Set[str] = {material for material in available_materials if db.has_material(material)}
     allowed_db = {material for material in allowed_db if material not in fixed_base_materials}
     if not allowed_db:
-        die("No available studio materials remain for reformulation.")
+        raise SolverError("No available studio materials remain for reformulation.")
 
     mats = sorted(allowed_db)
 
@@ -62,12 +62,12 @@ def solve_base_reformulation(
     min_flux = max(1e-9, variable_mass_target * min_flux_per_gram)
     max_flux = variable_mass_target * max(flux_per_gram.values())
     if max_flux < min_flux:
-        die("No available studio base can supply enough flux to compute UMF.")
+        raise SolverError("No available studio base can supply enough flux to compute UMF.")
 
     def build_model(normalized: bool):
         solver = pywraplp.Solver.CreateSolver("CBC")
         if solver is None:
-            die("Failed to create CBC solver (ortools install issue).")
+            raise SolverError("Failed to create CBC solver (ortools install issue).")
         # Charnes–Cooper: z = x / F, t = 1 / F. The residuals in this model are UMF errors.
         t = solver.NumVar(1 / max_flux, 1 / min_flux, "t") if normalized else 1.0
         weights = {m: solver.NumVar(0.0, solver.infinity(), f"weight[{m}]") for m in mats}
@@ -113,13 +113,13 @@ def solve_base_reformulation(
     solver, _, error, new_mats, _ = build_model(normalized=True)
     solver.Minimize(error)
     if solver.Solve() != pywraplp.Solver.OPTIMAL:
-        die("MILP infeasible or solver error in stage-1 (slack minimization).")
+        raise SolverError("MILP infeasible or solver error in stage-1 (slack minimization).")
 
     error_limit = solver.Objective().Value() + 1e-7
     solver.Add(error <= error_limit)
     solver.Minimize(new_mats)
     if solver.Solve() != pywraplp.Solver.OPTIMAL:
-        die("Solver error in stage-2 (min new materials).")
+        raise SolverError("Solver error in stage-2 (min new materials).")
 
     new_limit = round(solver.Objective().Value())
     # With the UMF error budget fixed, clear the denominator and minimize deviation in grams.
@@ -134,7 +134,7 @@ def solve_base_reformulation(
         deviations.append(deviation)
     solver.Minimize(sum(deviations))
     if solver.Solve() != pywraplp.Solver.OPTIMAL:
-        die("Solver error in stage-3 (min deviation).")
+        raise SolverError("Solver error in stage-3 (min deviation).")
 
     solved = dict(fixed_base_materials)
     for material in mats:

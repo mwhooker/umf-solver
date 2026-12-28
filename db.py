@@ -1,10 +1,11 @@
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 import pandas as pd
 
-from utils import die
+from errors import DatabaseError
 
 
 @dataclass
@@ -15,11 +16,14 @@ class OxideDB:
 
     @staticmethod
     def load(db_path: Path) -> "OxideDB":
-        if not db_path.exists():
-            die(f"DB not found at {db_path}. Expected umf_data/data.csv next to umf.py; or pass --db.")
-        df = pd.read_csv(db_path).rename(columns={"Unnamed: 0": "Material"})
+        try:
+            df = pd.read_csv(db_path).rename(columns={"Unnamed: 0": "Material"})
+        except (OSError, ValueError) as exc:
+            raise DatabaseError(f"Cannot read oxide DB at {db_path}: {exc}") from exc
         if "Material" not in df.columns:
-            die("DB CSV missing 'Unnamed: 0' column (expected Matrix-style format).")
+            raise DatabaseError("DB CSV missing 'Unnamed: 0' column (expected Matrix-style format).")
+        if df.empty:
+            raise DatabaseError("DB CSV is missing the molar-weight row.")
 
         oxide_cols = [c for c in df.columns if c not in ["Material", "Total"]]
         mw_row = df.iloc[0]
@@ -28,7 +32,12 @@ class OxideDB:
             v = mw_row.get(ox)
             if pd.isna(v):
                 continue
-            mw[ox] = float(v)
+            try:
+                mw[ox] = float(v)
+            except ValueError as exc:
+                raise DatabaseError(f"Invalid molar weight for {ox}: {v}") from exc
+            if not math.isfinite(mw[ox]) or mw[ox] <= 0:
+                raise DatabaseError(f"Invalid molar weight for {ox}: {v}")
 
         materials = df.iloc[1:].set_index("Material")
         for ox in oxide_cols:
@@ -45,6 +54,8 @@ class OxideDB:
 
     def coeffs_moles_per_gram(self, material: str) -> Dict[str, float]:
         """a[o] = moles oxide o per gram material"""
+        if not self.has_material(material):
+            raise DatabaseError(f"Canonical material not found in DB: {material}")
         row = self.materials.loc[material]
         a: Dict[str, float] = {}
         for ox, mwv in self.mw.items():
@@ -67,5 +78,5 @@ class OxideDB:
     def umf_from_moles(self, moles: Dict[str, float], fluxes: List[str]) -> Tuple[Dict[str, float], float]:
         F = sum(moles.get(f, 0.0) for f in fluxes)
         if F <= 0:
-            die("Flux sum is zero; cannot compute UMF (no flux oxides present).")
+            raise DatabaseError("Flux sum is zero; cannot compute UMF (no flux oxides present).")
         return {ox: moles.get(ox, 0.0) / F for ox in moles.keys()}, F
