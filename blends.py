@@ -71,7 +71,7 @@ def _blend(
         recipe = _blend_recipe(corners, weights, f"{label} blend point {index + 1}")
         point = BlendPoint(index, weights, recipe, row=row, col=col)
         if include_umf and studio is not None:
-            point.umf_rows, point.flux_moles, point.metrics = studio.source_umf_summary(recipe)
+            point.umf_rows, point.flux_moles, point.metrics = studio.source_umf_summary(recipe, allow_flux_free=True)
         points.append(point)
     return points
 

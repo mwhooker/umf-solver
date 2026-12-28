@@ -149,9 +149,16 @@ class Studio:
             return None, None
         return umf_table_rows(self.db, materials)
 
-    def source_umf_summary(self, recipe: Recipe) -> tuple[list[tuple[str, float, float]] | None, float | None, UMFMetrics]:
+    def source_umf_summary(
+        self, recipe: Recipe, *, allow_flux_free: bool = False,
+    ) -> tuple[list[tuple[str, float, float]] | None, float | None, UMFMetrics]:
         materials = self._source_umf_materials(recipe)
-        rows, flux_moles = umf_table_rows(self.db, materials) if materials else (None, None)
+        if not materials:
+            rows, flux_moles = None, None
+        elif allow_flux_free and not self._has_flux(materials):
+            rows, flux_moles = None, 0.0
+        else:
+            rows, flux_moles = umf_table_rows(self.db, materials)
         return rows, flux_moles, calculate_umf_metrics(self.db, materials)
 
     def _source_umf_materials(self, recipe: Recipe) -> dict[str, float]:

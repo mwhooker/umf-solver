@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from constants import FLUXES_DEFAULT
+from formatting import format_blend
 from recipe import SourceRecipeLine
 from umf import BlendPoint, Recipe, ResolutionError, Studio, ValidationError, calculate_umf_metrics, line_blend, main, triaxial_blend
 
@@ -121,6 +122,23 @@ class TestBlends(unittest.TestCase):
             self.assertIsNone(point.umf_rows)
             self.assertIsNone(point.flux_moles)
             self.assertTrue(math.isnan(point.metrics.loi))
+
+    def test_flux_free_corner_retains_metrics_and_does_not_abort_blend(self) -> None:
+        self.studio.db.materials.loc["Flint", FLUXES_DEFAULT] = 0
+        flint = _recipe(("Flint", 100, "base"))
+        points = triaxial_blend(flint, self.a, self.b, steps=3, studio=self.studio)
+        self.assertEqual(len(points), 6)
+        corner = points[0]
+        self.assertIsNone(corner.umf_rows)
+        self.assertEqual(corner.flux_moles, 0)
+        expected = calculate_umf_metrics(self.studio.db, {"Flint": 100})
+        for metric in ("sio2_al2o3", "loi", "coe"):
+            self.assertAlmostEqual(getattr(corner.metrics, metric), getattr(expected, metric))
+        self.assertTrue(math.isnan(corner.metrics.r2o_ro))
+        self.assertTrue(all(point.umf_rows for point in points[1:]))
+        output = format_blend([corner])
+        self.assertIn("Base UMF unavailable (no flux oxides).", output)
+        self.assertRegex(output, r"LOI \(%\)\s+" + f"{expected.loi:.6f}")
 
     def test_resolves_ingredients_using_their_corner_provider(self) -> None:
         self.studio.catalog.provider_synonyms["digitalfire"]["test spar"] = "Silica"

@@ -101,8 +101,9 @@ def format_blend(points: list[BlendPoint]) -> str:
         if point.umf_rows is not None and point.flux_moles is not None:
             output.append(format_umf_table("Base UMF (additions excluded):", point.umf_rows, point.flux_moles, point.metrics))
         elif point.metrics is not None:
+            reason = "no flux oxides" if point.flux_moles == 0.0 else "no base ingredients"
             output.extend([
-                "Base UMF unavailable (no base ingredients).",
+                f"Base UMF unavailable ({reason}).",
                 "Glaze metrics:",
                 format_text_table(["metric", "value"], [list(row) for row in _metric_rows(point.metrics)]),
             ])
