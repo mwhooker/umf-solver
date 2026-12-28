@@ -313,7 +313,7 @@ def safe_div(numerator: float, denominator: float) -> float:
 
 
 def classify_stull(sio2_umf: float | None, al2o3_umf: float | None) -> tuple[str, str]:
-    """Return the surface region and any notes from the Glazy Stull overlay."""
+    """Return the surface region and any notes from the Stull overlay."""
     if sio2_umf is None or al2o3_umf is None or not (
         math.isfinite(sio2_umf) and math.isfinite(al2o3_umf)
     ):
@@ -321,7 +321,7 @@ def classify_stull(sio2_umf: float | None, al2o3_umf: float | None) -> tuple[str
     if not (0.6 <= sio2_umf <= 7.2 and 0.08 <= al2o3_umf <= 1.0):
         return "undefined", "outside the Stull chart"
 
-    # Glazy's redraw of Stull chart 1 (cone 11, 0.3 K2O : 0.7 CaO).
+    # Redraw of Stull chart 1 (cone 11, 0.3 K2O : 0.7 CaO).
     unfused = 0.42 + (sio2_umf - 0.6) * (1.0 - 0.42) / (2.8 - 0.6)
     underfired = 0.08 + (sio2_umf - 2.4) * (0.65 - 0.08) / (7.2 - 2.4)
     matte = 0.08 + (sio2_umf - 0.6) * (1.0 - 0.08) / (4.0 - 0.6)

@@ -150,9 +150,9 @@ class RealWorldExampleTests(unittest.TestCase):
     def test_recipe_resolve_requires_confirmation_for_generic_concept(self) -> None:
         source_recipe = Recipe(
             name="Generic Feldspar",
-            provider="glazy",
+            provider="generic",
             source="test",
-            lines=[SourceRecipeLine("Potash Feldspar", 100.0, "base", "glazy", 0)],
+            lines=[SourceRecipeLine("Potash Feldspar", 100.0, "base", "generic", 0)],
         )
         inventory = StudioInventory()
         inventory.add("Mahavir Feldspar", "Mahavir")

@@ -37,7 +37,7 @@ DIGITALFIRE_FIXTURE = """<!doctype html>
 """
 
 
-GLAZY_TEXT_FIXTURE = """Leach 4321 Celadon
+TEXT_FIXTURE = """Leach 4321 Celadon
 
 40 Potash Feldspar
 30 Silica
@@ -349,14 +349,14 @@ class ImporterTests(unittest.TestCase):
                     with self.assertRaisesRegex(RecipeImportError, "Invalid ingredient amount.*Whiting"):
                         Recipe.load(path)
 
-    def test_import_glazy_text_preserves_base_and_addition_roles(self) -> None:
+    def test_import_text_preserves_base_and_addition_roles(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "glazy.txt"
-            path.write_text(GLAZY_TEXT_FIXTURE, encoding="utf-8")
+            path = Path(tmpdir) / "recipe.txt"
+            path.write_text(TEXT_FIXTURE, encoding="utf-8")
             recipe = Recipe.load(path)
 
         self.assertEqual(recipe.name, "Leach 4321 Celadon")
-        self.assertEqual(recipe.provider, "glazy")
+        self.assertEqual(recipe.provider, "generic")
         self.assertEqual([line.role for line in recipe.lines], ["base", "base", "base", "base", "addition"])
         self.assertEqual(recipe.lines[-1].original_name, "Red Iron Oxide")
         self.assertEqual(recipe.lines[-1].amount, 1.0)
@@ -365,9 +365,9 @@ class ImporterTests(unittest.TestCase):
 
     def test_source_recipe_round_trips_as_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "glazy.txt"
+            path = Path(tmpdir) / "recipe.txt"
             save_path = Path(tmpdir) / "recipe.json"
-            path.write_text(GLAZY_TEXT_FIXTURE, encoding="utf-8")
+            path.write_text(TEXT_FIXTURE, encoding="utf-8")
             recipe = Recipe.load(path)
             recipe.save(save_path)
             loaded = Recipe.load(save_path)

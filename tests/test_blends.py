@@ -156,16 +156,16 @@ class TestBlends(unittest.TestCase):
 
     def test_shared_names_across_providers_keep_separate_chemistry(self) -> None:
         self.studio.catalog.provider_synonyms["digitalfire"]["test material"] = "Silica"
-        self.studio.catalog.provider_synonyms["glazy"]["test material"] = "Whiting"
+        self.studio.catalog.provider_synonyms["generic"]["test material"] = "Whiting"
         a = _recipe(("Test Material", 50, "base"), ("Custer", 50, "base"), provider="digitalfire")
-        b = _recipe(("test material", 50, "base"), ("Custer", 50, "base"), provider="glazy")
+        b = _recipe(("test material", 50, "base"), ("Custer", 50, "base"), provider="generic")
         forward = line_blend(a, b, steps=3, studio=self.studio)[1]
         reversed_ = line_blend(b, a, steps=3, studio=self.studio)[1]
         for point in (forward, reversed_):
             self.assertCountEqual(
                 [(line.original_name, line.provider, line.amount)
                  for line in point.recipe.base_lines if line.original_name.lower() == "test material"],
-                [("Test Material", "digitalfire", 25), ("test material", "glazy", 25)],
+                [("Test Material", "digitalfire", 25), ("test material", "generic", 25)],
             )
         self.assertEqual(len(forward.umf_rows), len(reversed_.umf_rows))
         for (oxide, moles, umf), (other_oxide, other_moles, other_umf) in zip(forward.umf_rows, reversed_.umf_rows):
