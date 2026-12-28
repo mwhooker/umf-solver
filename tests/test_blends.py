@@ -414,3 +414,33 @@ class TestBlends(unittest.TestCase):
                         self.assertEqual(main(list(map(str, args))), 2)
                     self.assertIn("Refusing to overwrite input recipe", errors.getvalue())
                     self.assertEqual([path.read_bytes() for path in paths], originals)
+
+    def test_cli_failed_csv_export_keeps_previous_file(self) -> None:
+        paths = [self.directory / f"{i}.json" for i in range(2)]
+        for recipe, path in zip((self.a, self.b), paths):
+            recipe.save(path)
+        sheets = self.directory / "sheets"
+        sheets.mkdir()
+        target = sheets / "tiles.csv"
+        target.write_bytes(b"previous sheet")
+        target.chmod(0o640)
+        args = ["--studio", str(self.directory), "blend", "line", *map(str, paths), "--csv", str(target)]
+
+        def partial_write(path: Path, text: str, **_kwargs: object) -> None:
+            path.write_bytes(text[:10].encode())
+            raise OSError("disk full")
+
+        for failure in (
+            patch.object(Path, "write_text", autospec=True, side_effect=partial_write),
+            patch("cli.os.replace", side_effect=OSError("replace failed")),
+        ):
+            with failure, redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
+                self.assertEqual(main(args), 2)
+            self.assertIn("Cannot write CSV", errors.getvalue())
+            self.assertEqual(target.read_bytes(), b"previous sheet")
+            self.assertEqual(list(sheets.iterdir()), [target])
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(args), 0)
+        self.assertEqual(len(_read_csv(target)), 5)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(sheets.iterdir()), [target])

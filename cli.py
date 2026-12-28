@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
+import shutil
 import sys
+import uuid
 from pathlib import Path
 
 from batch import WEIGHT_MODES, oxide_order, umf_table_rows
@@ -35,8 +38,16 @@ def _write_csv(path: Path, text: str, sources: list[str]) -> str:
             if path.resolve() == source.resolve() or (path.exists() and source.exists() and path.samefile(source)):
                 raise ValidationError(f"Refusing to overwrite input recipe with CSV: {path}")
         ensure_parent(path)
-        path.write_text(text, encoding="utf-8", newline="")
-    except OSError as exc:
+        target = path.resolve()
+        temporary = target.with_name(f".csv-{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(text, encoding="utf-8", newline="")
+            if target.is_file():
+                shutil.copymode(target, temporary)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+    except (OSError, UnicodeError) as exc:
         raise ValidationError(f"Cannot write CSV to {path}: {exc}") from exc
     return f"Saved CSV: {path}"
 

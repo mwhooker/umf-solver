@@ -113,7 +113,7 @@ uv run umf blend line glaze-a.txt glaze-b.txt --csv line.csv
 uv run umf batch glaze.txt --weight 1000g --water 70% --csv batch.csv
 ```
 
-`--csv PATH` writes a file in addition to the printed output, creating parent directories and replacing any existing file.
+`--csv PATH` writes a file in addition to the printed output, creating parent directories and replacing any existing file. It refuses to overwrite one of the command's input recipes, and a failed export leaves an existing file untouched.
 
 Every blend command exports a test tile sheet with one row per tile: tile number, grid row and column (blank for line blends), corner percentages, and parts of each ingredient, with base and addition columns kept separate. With `--umf`, it also has each oxide's UMF and the glaze metrics. Undefined values are blank.
 
