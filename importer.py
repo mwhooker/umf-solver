@@ -295,19 +295,100 @@ def _import_glazy_recipe(url: str, source: str, recipe_id: str) -> Recipe:
     return _parse_glazy_html(text, source, recipe_id)
 
 
+_GLAZY_METADATA_LABELS = {
+    "cone": "cone",
+    "firing cone": "cone",
+    "cone range": "cone",
+    "firing range": "cone",
+    "atmosphere": "atmosphere",
+    "atmospheres": "atmosphere",
+    "firing atmosphere": "atmosphere",
+    "surface": "surface",
+    "surface type": "surface",
+    "transparency": "transparency",
+    "transparency type": "transparency",
+    "tags": "tags",
+    "description": "notes",
+    "notes": "notes",
+}
+_GLAZY_INLINE_LABEL = re.compile(r"(?<!\w)(" + "|".join(_GLAZY_METADATA_LABELS) + r")\s*:", re.IGNORECASE)
+_GLAZY_FIRING_BADGES = re.compile(
+    r"(?:Cone\s+)?(?P<cone>\d{1,2}(?:\s*[-–—]\s*\d{1,2})?)?"
+    r"(?:\s*(?P<atmosphere>Oxidation|Reduction|Neutral|Wood(?: Fired)?|Salt(?:/Soda)?|Soda|Raku))?"
+    r"(?:\s+(?:Testing|Production|Experimental))?",
+    re.IGNORECASE,
+)
+
+
+def _glazy_names(value: object) -> list[str]:
+    if isinstance(value, list):
+        return [name for item in value for name in _glazy_names(item)]
+    if isinstance(value, dict):
+        return _glazy_names(value.get("name"))
+    if isinstance(value, str):
+        return [name for part in re.split(r"[,;]", value) if (name := normalize(part))]
+    return []
+
+
 class _GlazyPageParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.headings: dict[str, str] = {}
         self.tables: list[list[list[str]]] = []
+        self.metadata: dict[str, str] = {}
         self._heading: str | None = None
         self._heading_text: list[str] = []
         self._table: list[list[str]] = []
         self._table_depth = 0
         self._row: list[str] | None = None
         self._cell: list[str] | None = None
+        self._definition: str | None = None
+        self._metadata_blocks: list[tuple[str, list[str]]] = []
+        self._before_recipe = True
+        self.description: list[str] = []
+
+    def add_metadata(self, label: str, value: str) -> None:
+        field = _GLAZY_METADATA_LABELS.get(normalize(label).casefold().rstrip(":"))
+        if field and value:
+            self.metadata.setdefault(field, value)
+
+    def _read_metadata_block(self, tag: str, parts: list[str]) -> None:
+        value = normalize("".join(parts))
+        if tag == "dt":
+            self._definition = value
+        elif tag == "dd":
+            if self._definition:
+                self.add_metadata(self._definition, value)
+        elif value:
+            spaced = normalize(" ".join(parts))
+            labels = list(_GLAZY_INLINE_LABEL.finditer(spaced))
+            if labels and labels[0].start() == 0:
+                for index, match in enumerate(labels):
+                    label = match[1]
+                    if _GLAZY_METADATA_LABELS[label.casefold()] == "notes":
+                        _, _, notes = value.partition(":") if index == 0 else spaced[match.start():].partition(":")
+                        self.add_metadata(label, notes.strip())
+                        break
+                    end = labels[index + 1].start() if index + 1 < len(labels) else len(spaced)
+                    self.add_metadata(label, spaced[match.end():end].strip())
+            elif self._before_recipe and "h1" in self.headings:
+                firing = _GLAZY_FIRING_BADGES.fullmatch(spaced)
+                if firing:
+                    for field, badge in firing.groupdict().items():
+                        if badge:
+                            self.add_metadata(field, badge)
+                elif tag == "p" and {"surface", "transparency"} & self.metadata.keys():
+                    self.description.append(value)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"h2", "table"} and "h1" in self.headings:
+            self._before_recipe = False
+        if tag in {"dl", "dt"}:
+            self._definition = None
+        if tag in {"dt", "dd", "p", "li", "div", "header"}:
+            self._metadata_blocks.append((tag, []))
+        elif tag == "br":
+            self.handle_data("\n")
         if tag in {"h1", "title"} and not self.headings.get(tag):
             self._heading = tag
             self._heading_text = []
@@ -322,12 +403,25 @@ class _GlazyPageParser(HTMLParser):
                 self._cell = []
 
     def handle_data(self, data: str) -> None:
+        if self._metadata_blocks:
+            self._metadata_blocks[-1][1].append(data)
         if self._heading is not None:
             self._heading_text.append(data)
         if self._table_depth == 1 and self._cell is not None:
             self._cell.append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "dl":
+            self._definition = None
+        if self._metadata_blocks and tag == self._metadata_blocks[-1][0]:
+            _, parts = self._metadata_blocks.pop()
+            self._read_metadata_block(tag, parts)
+            if self._metadata_blocks:
+                parent, parent_parts = self._metadata_blocks[-1]
+                parent_parts.append(" ")
+                if parent in {"dt", "dd"}:
+                    parent_parts.extend(parts)
+                    parent_parts.append(" ")
         if tag == self._heading:
             self.headings[tag] = normalize("".join(self._heading_text))
             self._heading = None
@@ -385,7 +479,21 @@ def _parse_glazy_html(text: str, source: str, recipe_id: str) -> Recipe:
     if not lines:
         raise RecipeImportError(f"No recipe ingredients found in Glazy page from {source}")
     title = parser.headings.get("title", "").removesuffix(" | Glazy")
-    return Recipe(parser.headings.get("h1") or title or f"Glazy Recipe {recipe_id}", "glazy", source, lines)
+    for metadata_table in parser.tables:
+        if metadata_table is not table:
+            for row in metadata_table:
+                if len(row) == 2:
+                    parser.add_metadata(*row)
+    metadata = parser.metadata
+    return Recipe(
+        parser.headings.get("h1") or title or f"Glazy Recipe {recipe_id}", "glazy", source, lines,
+        cone=metadata.get("cone"),
+        atmosphere=metadata.get("atmosphere"),
+        surface=metadata.get("surface"),
+        transparency=metadata.get("transparency"),
+        tags=_glazy_names(metadata.get("tags")),
+        notes=metadata.get("notes") or "\n\n".join(parser.description) or None,
+    )
 
 
 def _glazy_amount(text: str, material: str) -> float:
@@ -397,6 +505,18 @@ def _glazy_amount(text: str, material: str) -> float:
 
 def _glazy_field(data: dict, *names: str):
     return next((data[name] for name in names if name in data), None)
+
+
+def _glazy_text(value: object) -> str | None:
+    if isinstance(value, str):
+        return normalize(value) or None
+    return None
+
+
+def _glazy_cone(value: object) -> str | None:
+    if type(value) is int:
+        return str(value)
+    return _glazy_text(value)
 
 
 def _parse_glazy_recipe(text: str, source: str, recipe_id: str) -> Recipe:
@@ -440,11 +560,24 @@ def _parse_glazy_recipe(text: str, source: str, recipe_id: str) -> Recipe:
         lines.append(SourceRecipeLine(name, amount, "addition" if additional else "base", "glazy", index))
 
     name = data.get("name")
+    first_cone = _glazy_cone(data.get("fromOrtonConeName"))
+    last_cone = _glazy_cone(data.get("toOrtonConeName"))
+    cone = (
+        f"{first_cone}–{last_cone}" if first_cone and last_cone and first_cone != last_cone
+        else first_cone or last_cone or _glazy_cone(data.get("cone"))
+    )
+    notes = _glazy_text(data.get("notes")) or _glazy_text(data.get("description"))
     return Recipe(
         name=(normalize(name) if isinstance(name, str) else "") or f"Glazy Recipe {recipe_id}",
         provider="glazy",
         source=source,
         lines=lines,
+        cone=cone,
+        atmosphere=", ".join(_glazy_names(data.get("atmospheres") or data.get("atmosphere"))) or None,
+        surface=_glazy_text(data.get("surfaceTypeName")) or _glazy_text(data.get("surface")),
+        transparency=_glazy_text(data.get("transparencyTypeName")) or _glazy_text(data.get("transparency")),
+        tags=_glazy_names(data.get("tags")),
+        notes=_glazy_text(_strip_tags(notes)) if notes else None,
     )
 
 

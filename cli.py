@@ -14,10 +14,12 @@ from formatting import (
     format_batch,
     format_blend,
     format_inspection,
+    format_library,
     format_studio,
     format_umf_comparison,
     format_umf_table,
 )
+from recipe import Recipe
 from studio import DEFAULT_SOLVE_TOLERANCE, Studio
 
 
@@ -101,6 +103,77 @@ def _blend(studio: Studio, args: argparse.Namespace) -> None:
     print(format_blend(points))
 
 
+def _library_save(studio: Studio, args: argparse.Namespace) -> None:
+    recipe = Recipe.load(args.source)
+    for field in ("cone", "atmosphere", "surface", "transparency", "notes"):
+        if (value := getattr(args, field)) is not None:
+            setattr(recipe, field, value)
+    for tag in args.tag:
+        if tag not in recipe.tags:
+            recipe.tags.append(tag)
+    saved = studio.library.save(recipe, name=args.name)
+    print(f"Saved library recipe: {saved.name}")
+
+
+def _library_list(studio: Studio, _args: argparse.Namespace) -> None:
+    print(format_library(studio.library.list()))
+
+
+def _library_show(studio: Studio, args: argparse.Namespace) -> None:
+    print(format_inspection(studio.inspect(studio.library.get(args.name), include_umf=args.umf)))
+
+
+def _library_search(studio: Studio, args: argparse.Namespace) -> None:
+    recipes = studio.library.search(
+        cone=args.cone, atmosphere=args.atmosphere, tag=args.tag, material=args.material, stull=args.stull,
+        min_coe=args.min_coe, max_coe=args.max_coe, min_ratio=args.min_ratio, max_ratio=args.max_ratio,
+    )
+    print(format_library(recipes) if recipes else "(no matching recipes)")
+
+
+def _library_remove(studio: Studio, args: argparse.Namespace) -> None:
+    if studio.library.remove(args.name):
+        print(f"Removed library recipe: {args.name}")
+    else:
+        print(f"(not in recipe library) {args.name}")
+
+
+def _add_library_commands(commands: argparse.ArgumentParser) -> None:
+    actions = commands.add_subparsers(required=True)
+    save = actions.add_parser("save", help="Save from a recipe file or URL.")
+    save.add_argument("source")
+    save.add_argument("--name")
+    save.add_argument("--cone")
+    save.add_argument("--atmosphere")
+    save.add_argument("--surface")
+    save.add_argument("--transparency")
+    save.add_argument("--tag", action="append", default=[], help="Add a tag (repeatable).")
+    save.add_argument("--notes")
+    save.set_defaults(func=_library_save)
+
+    actions.add_parser("list", help="List saved recipes.").set_defaults(func=_library_list)
+    show = actions.add_parser("show", help="Inspect a saved recipe.")
+    show.add_argument("name")
+    show.add_argument("--umf", action="store_true", help="Show dry-base UMF and glaze metrics.")
+    show.set_defaults(func=_library_show)
+
+    search = actions.add_parser("search", help="Filter recipes by firing metadata, materials, or base chemistry.")
+    search.add_argument("--cone")
+    search.add_argument("--atmosphere")
+    search.add_argument("--tag", action="append", help="Require a tag (repeatable).")
+    search.add_argument("--material", help="Original ingredient name.")
+    search.add_argument("--stull", help="Dry-base Stull region.")
+    search.add_argument("--min-coe", type=float, help="Minimum COE (10^-7/C).")
+    search.add_argument("--max-coe", type=float, help="Maximum COE (10^-7/C).")
+    search.add_argument("--min-ratio", type=float, help="Minimum molar SiO2:Al2O3 ratio.")
+    search.add_argument("--max-ratio", type=float, help="Maximum molar SiO2:Al2O3 ratio.")
+    search.set_defaults(func=_library_search)
+
+    remove = actions.add_parser("remove", help="Remove a saved recipe.")
+    remove.add_argument("name")
+    remove.set_defaults(func=_library_remove)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="umf")
     parser.add_argument(
@@ -130,6 +203,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     actions.add_parser("list").set_defaults(func=_list)
     actions.add_parser("check").set_defaults(func=_check)
+
+    _add_library_commands(commands.add_parser("library", help="Manage saved studio recipes."))
 
     inspect = commands.add_parser("inspect", help="Import and inspect a source recipe.")
     inspect.add_argument("source")

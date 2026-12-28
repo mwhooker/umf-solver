@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from errors import RecipeImportError
@@ -24,6 +24,12 @@ class Recipe:
     provider: str
     source: str
     lines: list[SourceRecipeLine]
+    cone: str | None = None
+    atmosphere: str | None = None
+    surface: str | None = None
+    transparency: str | None = None
+    tags: list[str] = field(default_factory=list)
+    notes: str | None = None
 
     @property
     def base_lines(self) -> list[SourceRecipeLine]:
@@ -35,10 +41,19 @@ class Recipe:
 
     def save(self, path: Path) -> None:
         try:
+            self._validate_metadata()
             ensure_parent(path)
             path.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise RecipeImportError(f"Cannot save source recipe to {path}: {exc}") from exc
+
+    def _validate_metadata(self) -> None:
+        for field_name in ("cone", "atmosphere", "surface", "transparency", "notes"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{field_name} must be a string or null")
+        if not isinstance(self.tags, list) or not all(isinstance(tag, str) for tag in self.tags):
+            raise ValueError("tags must be a list of strings")
 
     @classmethod
     def load(cls, source: Path | str) -> Recipe:
@@ -73,9 +88,16 @@ class Recipe:
                 provider=data["provider"],
                 source=data["source"],
                 lines=[SourceRecipeLine(**line) for line in data.get("lines", [])],
+                cone=data.get("cone"),
+                atmosphere=data.get("atmosphere"),
+                surface=data.get("surface"),
+                transparency=data.get("transparency"),
+                tags=data.get("tags", []),
+                notes=data.get("notes"),
             )
             if not isinstance(recipe.provider, str) or not isinstance(recipe.source, str):
                 raise ValueError("provider and source must be strings")
+            recipe._validate_metadata()
             for line in recipe.lines:
                 if (
                     line.role not in ("base", "addition")

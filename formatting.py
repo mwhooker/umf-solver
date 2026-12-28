@@ -11,6 +11,7 @@ from state import MaterialMappings
 
 if TYPE_CHECKING:
     from blends import BlendPoint
+    from recipe import Recipe
     from studio import RecipeInspection, Studio
 
 
@@ -120,7 +121,18 @@ def format_inspection(inspection: RecipeInspection) -> str:
     output = [f"Imported recipe from: {recipe.source}"]
     if recipe.name:
         output.append(f"Name: {recipe.name}")
-    output.extend([f"Provider: {recipe.provider}", "\nSource recipe lines and resolution analysis:"])
+    output.append(f"Provider: {recipe.provider}")
+    for label, value in (
+        ("Cone", recipe.cone),
+        ("Atmosphere", recipe.atmosphere),
+        ("Surface", recipe.surface),
+        ("Transparency", recipe.transparency),
+        ("Tags", ", ".join(recipe.tags)),
+        ("Notes", recipe.notes),
+    ):
+        if value:
+            output.append(f"{label}: {value}")
+    output.append("\nSource recipe lines and resolution analysis:")
     for line, match in inspection.resolutions:
         output.append(f"  [{line.role}] {line.original_name}: {line.amount:.6g}")
         output.append(f"    {describe_resolution(match)}")
@@ -130,6 +142,16 @@ def format_inspection(inspection: RecipeInspection) -> str:
             inspection.source_umf_rows, inspection.source_flux_moles, inspection.source_metrics,
         ))
     return "\n".join(output)
+
+
+def format_library(recipes: list[Recipe]) -> str:
+    if not recipes:
+        return "(no saved recipes)"
+    return format_text_table(
+        ["name", "cone", "atmosphere", "surface", "transparency", "tags"],
+        [[recipe.name or "", recipe.cone or "", recipe.atmosphere or "", recipe.surface or "",
+          recipe.transparency or "", ", ".join(recipe.tags)] for recipe in recipes],
+    )
 
 
 def _format_slurry(slurry: Slurry) -> str:

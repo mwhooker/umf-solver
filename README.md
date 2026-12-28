@@ -36,7 +36,24 @@ uv run umf inspect glaze.txt --umf --save recipes/glaze.source.json
 
 Inspect reports original names, amounts, base versus additions, and how studio terms resolve. `--umf` computes source base chemistry, excluding additions. `--save` preserves the original formula and metadata as JSON without changing studio state. Supported sources include Digitalfire recipe URLs, Glazy recipe URLs, saved source JSON, plain text (including Glazy exports), and legacy `material,parts` CSV.
 
-`umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, and base versus addition roles. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page.
+`umf inspect`, `umf batch`, and `Recipe.load()` read public Glazy recipe pages (`https://glazy.org/recipes/<id>`) directly, without a manual export. Imports retain the recipe name, original URL, base versus addition roles, and any available firing metadata: cone or range, atmosphere, surface, transparency, tags, and notes. Legacy Glazy API URLs (`https://api.glazy.org/api/recipes/<id>`) are also accepted; if the API returns 404, the importer tries the corresponding public page. Saved recipe JSON without metadata still loads.
+
+## Library: keep studio recipes locally
+
+```bash
+uv run umf library save https://glazy.org/recipes/3262 --name "Leach celadon"
+uv run umf library save glaze.txt --name "Clear Base" --cone 6 --atmosphere oxidation \
+  --surface glossy --transparency transparent --tag clear --tag tested --notes "Tested on stoneware"
+uv run umf library list
+uv run umf library show "Clear Base" --umf
+uv run umf library search --cone 6 --atmosphere oxidation --tag clear --material Silica
+uv run umf library search --stull glossy --min-coe 50 --max-coe 80 --min-ratio 6 --max-ratio 12
+uv run umf library remove "Clear Base"
+```
+
+The library stores source recipes as JSON under `<state_dir>/recipes/`. It uses the same studio selection as the other commands (`umf --studio DIR library …` or `UMF_STATE_DIR`). `save` accepts Glazy and Digitalfire URLs, text/CSV recipe files, and saved recipe JSON. It uses the imported recipe name unless overridden. Saving under the same name replaces that entry; name lookup is case-insensitive. Metadata options override individual fields, and repeatable `--tag` adds tags to any imported tags.
+
+Search combines filters with AND, including repeated tags. Text matching is case-insensitive. Cone ranges match the stored range, e.g. `--cone 5-6`, and material filters match an original ingredient name in the base or additions. Chemistry filters use the source dry base and studio aliases, not studio stock. Numeric bounds are inclusive: COE is in 10⁻⁷/°C and ratio means molar SiO2:Al2O3. Chemistry searches omit recipes with unresolved base ingredients and recipes whose requested numeric metric is undefined.
 
 ## Batch: make a weighable recipe
 
@@ -104,6 +121,8 @@ except UmfError as exc:
 ```
 
 `Recipe.base_lines` and `Recipe.addition_lines` keep the source formula separate; `Recipe.save(path)` saves it. `Studio.inspect` and `Studio.make_batch` can also take a URL or file directly. `make_batch` also accepts `weight_mode`, `water`, `sg` and `powder_density`; `Batch.dry_weight()` and `Batch.slurry()` return the scaled results. `Batch.materials()` reports canonical dry base amounts before scaling, and `Batch.umf_comparison` exposes the per-oxide comparison. The library raises typed `UmfError` subclasses instead of exiting the process.
+
+`studio.library` is a `RecipeLibrary` with `save(recipe, name=...)`, `list()`, `get(name)`, `search(...)`, and `remove(name)`.
 
 `UMFMetrics` exposes `sio2_al2o3`, `r2o_ro`, `loi`, `coe`, `coe_model` and `coe_units`. With `include_umf=True`, source metrics are available on `RecipeInspection.source_metrics`. A batch comparison also exposes `source_metrics` and `result_metrics`. To calculate metrics for canonical material amounts directly, use `calculate_umf_metrics(db, materials)`.
 
