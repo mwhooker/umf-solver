@@ -1,5 +1,6 @@
 import math
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -13,6 +14,7 @@ class OxideDB:
     mw: Dict[str, float]                 # oxide -> g/mol
     materials: pd.DataFrame              # index = material, oxide columns wt% per 100g
     oxides: List[str]                    # oxide names
+    _explicit_loi: Dict[str, float] = field(default_factory=dict, repr=False)
 
     @staticmethod
     def load(db_path: Path) -> "OxideDB":
@@ -46,6 +48,22 @@ class OxideDB:
 
         return OxideDB(mw=mw, materials=materials, oxides=list(mw.keys()))
 
+    def with_material_analyses(
+        self, analyses: Mapping[str, Mapping[str, float]], loi: Mapping[str, float],
+    ) -> "OxideDB":
+        """Overlay validated analyses by canonical name, replacing whole rows."""
+        if not analyses:
+            return self
+        materials = self.materials.astype({oxide: float for oxide in self.oxides})
+        for name, oxides in analyses.items():
+            row = dict(oxides)
+            if "Total" in materials.columns:
+                row["Total"] = math.fsum(oxides.values())
+            materials.loc[name] = pd.Series(row, dtype=float)
+        explicit_loi = {name: value for name, value in self._explicit_loi.items() if name not in analyses}
+        explicit_loi.update(loi)
+        return OxideDB(self.mw, materials, self.oxides, explicit_loi)
+
     def has_material(self, name: str) -> bool:
         return name in self.materials.index
 
@@ -53,9 +71,11 @@ class OxideDB:
         return self.materials.index.tolist()
 
     def material_loi(self, material: str) -> float:
-        """Estimate LOI as max(0, 100 - sum of modeled oxide wt%), not the CSV Total."""
+        """Use explicit LOI when supplied, otherwise estimate from the modeled oxides."""
         if not self.has_material(material):
             raise DatabaseError(f"Canonical material not found in DB: {material}")
+        if material in self._explicit_loi:
+            return self._explicit_loi[material]
         row = self.materials.loc[material]
         oxide_total = sum(float(row[ox]) for ox in self.oxides if ox in row and pd.notna(row[ox]))
         return max(0.0, 100.0 - oxide_total)

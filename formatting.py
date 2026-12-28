@@ -12,7 +12,7 @@ from batch import Batch, BatchCost, OxideAnalysis, Slurry, UMFComparison, UMFMet
 from constants import FLUXES_DEFAULT
 from ingredient_api import ResolutionResult
 from ontology import StudioMaterial
-from state import MaterialMappings, StudioInventory
+from state import CustomMaterial, MaterialMappings, StudioInventory
 from utils import norm_key
 
 if TYPE_CHECKING:
@@ -446,4 +446,14 @@ def format_studio(studio: Studio) -> str:
     if not studio.inventory.items:
         output.append("  (none)")
     output.append(format_aliases(studio.mappings))
+    return "\n".join(output)
+
+
+def format_custom_material(item: CustomMaterial, loi: float) -> str:
+    output = [item.name, "  Oxides (wt%):"]
+    output.extend(f"    {oxide}: {value:.6g}" for oxide, value in sorted(item.oxides.items()))
+    qualifier = " (estimated)" if item.loi is None else ""
+    output.append(f"  LOI: {loi:.6g}%{qualifier}")
+    if item.notes:
+        output.append(f"  Notes: {item.notes}")
     return "\n".join(output)
