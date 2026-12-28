@@ -29,7 +29,7 @@ class TestUMFMetrics(unittest.TestCase):
         self.assertAlmostEqual(metrics.loi, 10.5)
         self.assertAlmostEqual(metrics.coe, 51.956324022)
         self.assertEqual(metrics.coe_model, "English & Turner (supplemented)")
-        self.assertEqual(metrics.coe_units, "× 10⁻⁷/°C")
+        self.assertEqual(metrics.coe_units, "x 10^-7/C")
 
     def test_loi_uses_oxide_sums_instead_of_total(self) -> None:
         db = self.studio.db
@@ -97,7 +97,7 @@ class TestUMFMetrics(unittest.TestCase):
         self.assertRegex(output.getvalue(), r"SiO2:Al2O3\s+9\.896752")
         self.assertRegex(output.getvalue(), r"R2O:RO\s+0\.355073")
         self.assertRegex(output.getvalue(), r"LOI \(%\)\s+10\.500000")
-        self.assertRegex(output.getvalue(), r"COE \(English & Turner \(supplemented\), × 10⁻⁷/°C\)\s+51\.956324")
+        self.assertRegex(output.getvalue(), r"COE \(English & Turner \(supplemented\), x 10\^-7/C\)\s+51\.956324")
 
         output = StringIO()
         with redirect_stdout(output):

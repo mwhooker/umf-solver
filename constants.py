@@ -5,7 +5,7 @@ R2O_OXIDES = ("Li2O", "Na2O", "K2O")
 DEFAULT_TARGETS = ["SiO2", "Al2O3", "B2O3", "CaO", "R2O"]
 
 COE_MODEL = "English & Turner (supplemented)"
-COE_UNITS = "× 10⁻⁷/°C"
+COE_UNITS = "x 10^-7/C"
 # Linear expansion factors in 10⁻⁸/°C per oxide wt%, including supplemental
 # Li2O, Fe2O3, and TiO2 values from Ron Roy's 2013 Glaze Doctor course table.
 # https://www.brackers.com/wp-content/uploads/2013/04/2013-glaze-course-book-2.pdf
