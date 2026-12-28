@@ -29,8 +29,11 @@ from studio import DEFAULT_SOLVE_TOLERANCE, Studio
 from utils import ensure_parent
 
 
-def _write_csv(path: Path, text: str) -> str:
+def _write_csv(path: Path, text: str, sources: list[str]) -> str:
     try:
+        for source in map(Path, sources):
+            if path.resolve() == source.resolve() or (path.exists() and source.exists() and path.samefile(source)):
+                raise ValidationError(f"Refusing to overwrite input recipe with CSV: {path}")
         ensure_parent(path)
         path.write_text(text, encoding="utf-8", newline="")
     except OSError as exc:
@@ -115,7 +118,7 @@ def _batch(studio: Studio, args: argparse.Namespace) -> None:
         rows, flux_moles = umf_table_rows(studio.db, materials)
         output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles, batch.umf_metrics(studio.db)))
     if args.csv is not None:
-        output.append(_write_csv(args.csv, format_batch_csv(batch)))
+        output.append(_write_csv(args.csv, format_batch_csv(batch), [args.source]))
     print("\n\n".join(output))
 
 
@@ -133,7 +136,8 @@ def _blend(studio: Studio, args: argparse.Namespace) -> None:
         )
     output = [format_blend(points)]
     if args.csv is not None:
-        output.append(_write_csv(args.csv, format_blend_csv(points)))
+        sources = [getattr(args, name) for name in ("recipe_a", "recipe_b", "recipe_c", "recipe_d") if hasattr(args, name)]
+        output.append(_write_csv(args.csv, format_blend_csv(points), sources))
     print("\n\n".join(output))
 
 
@@ -274,7 +278,8 @@ def _target(studio: Studio, args: argparse.Namespace) -> None:
         rows, flux_moles = umf_table_rows(studio.db, batch.materials())
         output.append(format_umf_table("Base UMF (additions excluded):", rows, flux_moles, batch.umf_metrics(studio.db)))
     if args.csv is not None:
-        output.append(_write_csv(args.csv, format_batch_csv(batch)))
+        sources = [args.from_recipe] if args.from_recipe else []
+        output.append(_write_csv(args.csv, format_batch_csv(batch), sources))
     print("\n\n".join(output))
 
 

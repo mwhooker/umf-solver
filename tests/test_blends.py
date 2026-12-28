@@ -388,3 +388,29 @@ class TestBlends(unittest.TestCase):
                 "--studio", str(self.directory), "target", "--from", str(source), "--csv", str(target),
             ]), 0)
         self.assertTrue(_read_csv(target))
+
+    def test_cli_csv_refuses_to_overwrite_input_recipes(self) -> None:
+        for name in ("Custer", "Flint", "Whiting", "EPK"):
+            self.studio.add_material(name)
+        paths = [self.directory / f"{i}.json" for i in range(4)]
+        for path in paths:
+            _recipe(("Custer", 40, "base"), ("Flint", 30, "base"), ("Whiting", 30, "base")).save(path)
+        link = self.directory / "link.csv"
+        link.symlink_to(paths[0])
+        (self.directory / "sub").mkdir()
+        cases = [
+            (["blend", "line", *paths[:2]], paths[:2]),
+            (["blend", "triaxial", *paths[:3]], paths[:3]),
+            (["blend", "biaxial", *paths], paths),
+            (["batch", paths[0], "--strict"], paths[:1]),
+            (["target", "--from", paths[0]], paths[:1]),
+        ]
+        originals = [path.read_bytes() for path in paths]
+        for command, sources in cases:
+            for target in (*sources, link, self.directory / "sub" / ".." / "0.json"):
+                with self.subTest(command=command[:2], target=target), redirect_stderr(StringIO()) as errors:
+                    with redirect_stdout(StringIO()):
+                        args = ["--studio", self.directory, *command, "--csv", target]
+                        self.assertEqual(main(list(map(str, args))), 2)
+                    self.assertIn("Refusing to overwrite input recipe", errors.getvalue())
+                    self.assertEqual([path.read_bytes() for path in paths], originals)
